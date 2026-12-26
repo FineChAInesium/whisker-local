@@ -1,0 +1,17 @@
+apiVersion: 1
+datasources:
+  - name: Whisker MariaDB
+    uid: whisker-mariadb
+    type: mysql
+    url: ${WHISKER_DB_HOST}:${WHISKER_DB_PORT}
+    user: grafana_ro
+    isDefault: true
+    editable: false
+    jsonData:
+      database: whisker
+      maxOpenConns: 5
+      # whisker-local stores UTC. Without this, a MariaDB server on local time shifts the
+      # time filter and hides the newest data.
+      timezone: "+00:00"
+    secureJsonData:
+      password: ${WHISKER_RO_PASSWORD}

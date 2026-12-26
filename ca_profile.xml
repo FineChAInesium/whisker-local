@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<CommunityApplications>
+  <Profile>A hobbyist who builds small self-hosted tools for a home Unraid server and shares the ones that turned out useful. Everything is open source. For help or bug reports, please open an issue on the app's GitHub page.</Profile>
+  <Icon>https://raw.githubusercontent.com/FineChAInesium/whisker-local/main/templates/icon.png</Icon>
+  <WebPage>https://github.com/FineChAInesium</WebPage>
+</CommunityApplications>

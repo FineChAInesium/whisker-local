@@ -1,0 +1,17 @@
+# Secrets: logins, webhook, and the Whisker login token (data/token.json)
+.env
+.env.*
+!.env.example
+*.env
+token.json
+data/
+
+# Local overrides and dumps
+docker-compose.override.yml
+*.sql.gz
+*.dump
+
+__pycache__/
+*.pyc
+.venv/
+venv/
