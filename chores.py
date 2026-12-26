@@ -64,16 +64,16 @@ def next_up(names, rows) -> str | None:
 
 def confirm(cur, chore_id: int, name: str, rotations: dict) -> str | None:
     """Save who did it. Returns the new message text, or None if the chore or name is unknown."""
-    cur.execute("SELECT serial, chore, done_at FROM chores WHERE id=%s", (chore_id,))
+    cur.execute("SELECT serial, chore, done_at, done_by, confirmed FROM chores WHERE id=%s", (chore_id,))
     row = cur.fetchone()
     if not row:
         return None
-    serial, chore, done_at = row
+    serial, chore, done_at, before, answered = row
     names = [n for n, _ in rotations.get(chore, [])]
     if name not in names:
         return None
     cur.execute("UPDATE chores SET done_by=%s, confirmed=1 WHERE id=%s", (name, chore_id))
-    text = f"{headline(chore, done_at)}\n✅ Done by **{name}**."
+    text = f"{headline(chore, done_at)}\n✅ Done by **{name}**{f' (changed from {before})' if answered and before != name else ''}."
     if _alert_open(cur, serial, chore):  # the next person has already been asked
         return text
     rows = history(cur, chore)
@@ -83,6 +83,21 @@ def confirm(cur, chore_id: int, name: str, rotations: dict) -> str | None:
         text += " (" + ", ".join(f"{k} is {v} ahead" + (", the most that counts" if v == MAX_LEAD else "")
                                  for k, v in ahead.items() if v) + ")"
     return text + "."
+
+
+def check_first(cur, chore_id: int, name: str, rotations: dict) -> str | None:
+    """What to ask before saving, so a stray tap can't change anything. None = nothing to ask:
+    confirm() saves it, or refuses an unknown name."""
+    cur.execute("SELECT chore, done_at, done_by, confirmed FROM chores WHERE id=%s", (chore_id,))
+    row = cur.fetchone()
+    if not row or name not in [n for n, _ in rotations.get(row[0], [])]:
+        return None
+    _, done_at, before, answered = row
+    if answered and before != name:
+        return f"Change this from **{before}** to **{name}**?"
+    if not answered and utcnow() - done_at > timedelta(days=1):
+        return f"This one is from <t:{int(done_at.replace(tzinfo=timezone.utc).timestamp())}:D>. Save it as done by **{name}**?"
+    return None
 
 
 def _alert_open(cur, serial, chore) -> bool:
@@ -125,6 +140,9 @@ def week_line(cur) -> str:
 
 
 # ---------------------------------------------------------------- Discord bot
+FAILED = "That couldn't be saved. Please try again later."
+
+
 def start_bot(db, rotations: dict, token: str, webhook: str, channel: str = ""):
     """Runs in its own thread, so a problem here never stops data collection or health alerts."""
     if not token:
@@ -168,6 +186,37 @@ def make_client(discord, db, rotations, token, webhook, channel):
         finally:
             conn.close()
 
+    async def save(chore_id, name):
+        text = await asyncio.to_thread(query, confirm, chore_id, name, rotations)
+        if text:
+            log.info("Chore %d: done by %s", chore_id, name)
+        return text
+
+    class SureButton(discord.ui.DynamicItem[discord.ui.Button],
+                     template=r"sure:(?P<id>\d+):(?P<msg>\d+):(?P<name>.+)"):
+        """The private "are you sure?" step. Only the person who tapped sees it."""
+
+        def __init__(self, chore_id: int, name: str, message_id: int):
+            super().__init__(discord.ui.Button(label="Yes, change it", style=discord.ButtonStyle.danger,
+                                               custom_id=f"sure:{chore_id}:{message_id}:{name}"[:100]))
+            self.chore_id, self.name, self.message_id = chore_id, name, message_id
+
+        @classmethod
+        async def from_custom_id(cls, interaction, item, match):
+            return cls(int(match["id"]), match["name"], int(match["msg"]))
+
+        async def callback(self, interaction):
+            try:
+                text = await save(self.chore_id, self.name)
+            except Exception as e:  # noqa: BLE001
+                log.warning("Answer not saved (%s)", type(e).__name__)
+                text = None
+            await interaction.response.edit_message(content="Saved." if text else FAILED, view=None)
+            if text:
+                question_msg = interaction.client.get_partial_messageable(
+                    interaction.channel_id).get_partial_message(self.message_id)
+                await question_msg.edit(content=text)
+
     class DoneButton(discord.ui.DynamicItem[discord.ui.Button], template=r"chore:(?P<id>\d+):(?P<name>.+)"):
         """Keeps working after a restart: everything it needs is in its custom_id."""
 
@@ -182,20 +231,23 @@ def make_client(discord, db, rotations, token, webhook, channel):
 
         async def callback(self, interaction):
             try:
-                text = await asyncio.to_thread(query, confirm, self.chore_id, self.name, rotations)
+                ask = await asyncio.to_thread(query, check_first, self.chore_id, self.name, rotations)
+                text = None if ask else await save(self.chore_id, self.name)
             except Exception as e:  # noqa: BLE001
                 log.warning("Answer not saved (%s)", type(e).__name__)
-                text = None
-            if text is None:
-                await interaction.response.send_message("That couldn't be saved. Please try again later.",
-                                                        ephemeral=True)
+                ask = text = None
+            if ask:
+                view = discord.ui.View(timeout=None)
+                view.add_item(SureButton(self.chore_id, self.name, interaction.message.id))
+                await interaction.response.send_message(ask + " If not, just dismiss this.", view=view, ephemeral=True)
+            elif text is None:
+                await interaction.response.send_message(FAILED, ephemeral=True)
             else:
-                log.info("Chore %d: done by %s", self.chore_id, self.name)
                 await interaction.response.edit_message(content=text)  # buttons stay, to correct a mistake
 
     class Client(discord.Client):
         async def setup_hook(self):
-            self.add_dynamic_items(DoneButton)
+            self.add_dynamic_items(DoneButton, SureButton)
             self.asker = asyncio.create_task(self.ask_loop())
 
         async def ask_loop(self):
@@ -243,5 +295,5 @@ def make_client(discord, db, rotations, token, webhook, channel):
                 "UPDATE chores SET message_id=%s WHERE id=%s", (str(msg.id), chore_id)))
 
     client = Client(intents=discord.Intents.none())
-    client.DoneButton = DoneButton
+    client.DoneButton, client.SureButton = DoneButton, SureButton
     return client

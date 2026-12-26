@@ -98,19 +98,33 @@ async def main():
             sent.append((text, [i.item.label for i in view.children], [i.item.custom_id for i in view.children]))
             return SimpleNamespace(id=1000 + len(sent))
 
-    async def tap(custom_id):
-        """What discord.py does when someone taps a button, also after a restart."""
+    async def tap(custom_id, sure=True):
+        """What discord.py does when someone taps a button, also after a restart. If it asks "are you
+        sure?", answer yes unless told otherwise."""
         got = {}
 
-        async def edit_message(content):
-            got["edit"] = content
+        async def edit_message(content, view=None):
+            got["private" if "ask" in got else "edit"] = content
 
-        async def send_message(content, ephemeral):
-            got["error"] = content
-        match = re.fullmatch(client.DoneButton.__discord_ui_compiled_template__, custom_id)
-        button = await client.DoneButton.from_custom_id(None, None, match)
-        await button.callback(SimpleNamespace(response=SimpleNamespace(
-            edit_message=edit_message, send_message=send_message)))
+        async def send_message(content, ephemeral, view=None):
+            assert ephemeral
+            got["ask" if view else "error"] = content
+            got["view"] = view
+
+        async def edit_question(content):
+            got["edit"] = content
+        asked = SimpleNamespace(get_partial_message=lambda mid: SimpleNamespace(edit=edit_question))
+        inter = SimpleNamespace(
+            response=SimpleNamespace(edit_message=edit_message, send_message=send_message), channel_id=5,
+            message=SimpleNamespace(id=777), client=SimpleNamespace(get_partial_messageable=lambda cid: asked))
+
+        async def press(cls, cid):
+            match = re.fullmatch(cls.__discord_ui_compiled_template__, cid)
+            await (await cls.from_custom_id(None, None, match)).callback(inter)
+        await press(client.DoneButton, custom_id)
+        if sure and got.get("view"):
+            await press(client.SureButton, got["view"].children[0].item.custom_id)
+            assert got["private"] in ("Saved.", chores.FAILED), got
         return got
 
     # Drawer emptied, assumed to be Alex; asked once
@@ -128,8 +142,13 @@ async def main():
     assert "Done by **Sam**. Next: **Alex**" in got["edit"].replace("**.", "**."), got
     print(got["edit"])
     assert next_turn("drawer") == "Alex"
+    got = await tap(ids[0], sure=False)        # a stray tap changes nothing until it's confirmed
+    assert "Change this from **Sam** to **Alex**?" in got["ask"] and "edit" not in got, got
+    assert q("SELECT done_by FROM chores WHERE id=1") == [("Sam",)] and next_turn("drawer") == "Alex"
+    assert "ask" not in await tap(ids[1])      # same answer again: nothing to ask
     got = await tap(ids[0])
-    assert "Done by **Alex**. Next: **Sam**." in got["edit"], got
+    assert "Done by **Alex** (changed from Sam). Next: **Sam**." in got["edit"], got
+    print(got["edit"])
     assert next_turn("drawer") == "Sam"
     assert q("SELECT done_by, confirmed, message_id FROM chores WHERE id=1") == [("Alex", 1, "1001")]
 
@@ -158,6 +177,15 @@ async def main():
     assert "Next" not in (await tap("chore:3:Sam"))["edit"]
     do(lambda cur: cur.execute("REPLACE INTO kv (k, v) VALUES (%s, %s)", ("litter:X", '{"min": 60, "low": 2, "turn": "Sam"}')))
     assert "Next" not in (await tap("chore:2:Alex"))["edit"]
+
+    # A question from days ago: asks first, even if nobody answered it
+    do(chores.record, "Y", "litter", "Sam")
+    new = q("SELECT MAX(id) FROM chores")[0][0]
+    do(lambda cur: cur.execute("UPDATE chores SET done_at=%s WHERE id=%s", (chores.utcnow() - chores.timedelta(days=3), new)))
+    got = await tap(f"chore:{new}:Sam", sure=False)
+    assert "Save it as done by **Sam**?" in got["ask"], got
+    assert q("SELECT confirmed FROM chores WHERE id=%s", new) == [(0,)]
+    do(lambda cur: cur.execute("DELETE FROM chores WHERE id=%s", (new,)))
 
     # Unknown name or chore: nothing is saved
     assert "error" in await tap("chore:3:Mallory") and "error" in await tap("chore:99:Sam")
