@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
 
 - Emptying the waste drawer before the "full" alert now counts as a turn in `DRAWER_ROTATION`, for whoever was next.
 - New alert when the litter is low, with the same turn-taking (`LITTER_ROTATION`, `LITTER_LOW_PCT`).
