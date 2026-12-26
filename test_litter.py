@@ -12,6 +12,8 @@ from pylitterbot.enums import LitterBoxStatus as S  # noqa: E402
 kv = {}
 c.kv_get = lambda cur, k: kv.get(k)
 c.kv_set = lambda cur, k, v: kv.__setitem__(k, str(v))
+chores = []
+c.chores.record = lambda cur, serial, chore, person: chores.append((chore, person))
 
 
 def poll(level, status=S.READY, online=True):
@@ -43,6 +45,8 @@ assert poll(90) is None and kv["litter_next"] == "2"
 poll(65)
 assert "**Alex**" in poll(65)
 poll(90)
+
+assert chores == [("litter", p) for p in ("Alex", "Sam", "Alex")], chores
 
 # Readings that don't count
 before = dict(kv)

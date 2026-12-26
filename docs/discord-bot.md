@@ -1,0 +1,16 @@
+# "Who did it?" buttons
+
+Optional. When the drawer is emptied or the litter topped up, a small Discord bot asks who did it, with one button per person. The answer is saved, and the next turn goes to the person after them. If nobody answers, it counts as the turn of whoever was next.
+
+You need the alert webhook and at least two names in `DRAWER_ROTATION` first.
+
+1. Open the [Discord Developer Portal](https://discord.com/developers/applications), choose **New Application** and give it a name.
+2. Under **Installation**, set **Install Link** to **None** and save.
+3. Under **Bot**, turn **Public Bot** off and save. Leave the "privileged" options off.
+4. Still under **Bot**, choose **Reset Token** and copy the token. Treat it like a password.
+5. Put it in `.env` as `DISCORD_BOT_TOKEN=...` and run `./setup.sh` again. On Unraid, fill in **Discord bot token** in the template.
+6. The container log now shows an invite link. Open it and choose your server.
+
+The bot finds the alert channel by itself. If the channel is private, add the bot to it. It only needs to view the channel and send messages, and it opens no ports.
+
+Tap another name to correct an answer. The history is in the `chores` table, and the weekly report counts who did what.

@@ -1,6 +1,7 @@
 *
 !requirements.txt
 !analysis.py
+!chores.py
 !collector.py
 !backfill.py
 !replay.py

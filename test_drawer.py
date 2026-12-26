@@ -11,6 +11,8 @@ from pylitterbot.enums import LitterBoxStatus as S  # noqa: E402
 kv = {}
 c.kv_get = lambda cur, k: kv.get(k)
 c.kv_set = lambda cur, k, v: kv.__setitem__(k, str(v))
+chores = []
+c.chores.record = lambda cur, serial, chore, person: chores.append((chore, person))
 
 
 def poll(full, level, status=S.READY, online=True):
@@ -57,6 +59,9 @@ poll(False, 97)                           # the flag flickers, then it's emptied
 poll(False, 0)
 poll(False, 0)
 assert kv["drawer_next"] == "5"
+
+# Each emptying is recorded once, for the person whose turn it was
+assert chores == [("drawer", p) for p in ("Alex", "Sam", "Alex", "Sam", "Alex")], chores
 
 # Only the person whose turn it is gets pinged
 sent = []

@@ -28,6 +28,7 @@ jobs:
           python test_analysis.py
           python test_drawer.py
           python test_litter.py
+          python test_chores.py
           python test_health.py
           bash -n setup.sh
 

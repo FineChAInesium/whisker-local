@@ -22,6 +22,7 @@ from pylitterbot.robot.litterrobot4 import LitterRobot4
 from pylitterbot.utils import to_timestamp
 
 import analysis
+import chores
 
 log = logging.getLogger("whisker-local")
 
@@ -37,10 +38,10 @@ DISCORD_WEBHOOK = ENV("DISCORD_WEBHOOK_URL", "")
 URGENT_MENTION = ENV("URGENT_MENTION", "@here")   # "" to never ping
 # Robot weight readings Whisker hasn't tied to a cat after this long are matched by weight instead.
 FALLBACK_HOURS = float(ENV("FALLBACK_HOURS", "6"))
-# Who empties the drawer, in turn: "Name,Name" or "Name:discord_user_id,..." to ping them.
 
 
 def parse_rotation(text):
+    """Who does a chore, in turn: "Name,Name" or "Name:discord_user_id,..." to ping them."""
     return [(name.strip(), uid.strip()) for name, _, uid in
             (p.partition(":") for p in text.split(",")) if name.strip()]
 
@@ -112,6 +113,7 @@ SCHEMA = [
     """CREATE TABLE IF NOT EXISTS kv (
         k VARCHAR(64) PRIMARY KEY,
         v VARCHAR(255) NOT NULL)""",
+    chores.SCHEMA,
 ]
 # Run after the ALTERs above (the view uses duration_s). Handy for Grafana / ad-hoc queries.
 SCHEMA.append("""CREATE OR REPLACE VIEW daily_pet_stats AS
@@ -478,6 +480,10 @@ def pet_visits(cur, days: int = 130):
     return out
 
 
+def whose(rotation, turn) -> str | None:
+    return rotation[int(turn) % len(rotation)][0] if rotation else None
+
+
 def drawer_alerts(cur, robots) -> list[analysis.Alert]:
     """One alert a day while a drawer is full. With DRAWER_ROTATION, the turn passes to the next
     person each time the drawer fills up; daily reminders stay with the same person. Emptying it
@@ -495,12 +501,13 @@ def drawer_alerts(cur, robots) -> list[analysis.Alert]:
             if r.waste_drawer_level < DRAWER_EMPTIED_PCT:
                 if turn:
                     kv_set(cur, key, "")
-                elif kv_get(cur, used):
-                    early = int(kv_get(cur, "drawer_next") or 0)
-                    kv_set(cur, "drawer_next", early + 1)
-                    if DRAWER_ROTATION:
-                        log.info("%s: drawer emptied early, counted as %s's turn", r.name,
-                                 DRAWER_ROTATION[early % len(DRAWER_ROTATION)][0])
+                elif kv_get(cur, used):  # before the alert
+                    turn = int(kv_get(cur, "drawer_next") or 0)
+                    kv_set(cur, "drawer_next", turn + 1)
+                if turn not in (None, ""):
+                    who = whose(DRAWER_ROTATION, turn)
+                    chores.record(cur, r.serial, "drawer", who)
+                    log.info("%s: drawer emptied, counted as %s's turn", r.name, who or "nobody")
                 if kv_get(cur, used):
                     kv_set(cur, used, "")
             elif r.waste_drawer_level >= DRAWER_USED_PCT and not kv_get(cur, used):
@@ -540,11 +547,13 @@ def litter_alerts(cur, robots) -> list[analysis.Alert]:
         st = json.loads(old) if old else {"min": level, "low": 0, "turn": None}
         due = int(kv_get(cur, "litter_next") or 0)
         if level - st["min"] >= LITTER_REFILL_RISE:
-            if st["turn"] is None:
-                kv_set(cur, "litter_next", due + 1)
-                if LITTER_ROTATION:
-                    log.info("%s: litter refilled early, counted as %s's turn", r.name,
-                             LITTER_ROTATION[due % len(LITTER_ROTATION)][0])
+            if st["turn"] is None:  # before the alert
+                st["turn"] = due
+                due += 1
+                kv_set(cur, "litter_next", due)
+            who = whose(LITTER_ROTATION, st["turn"])
+            chores.record(cur, r.serial, "litter", who)
+            log.info("%s: litter topped up, counted as %s's turn", r.name, who or "nobody")
             st = {"min": level, "low": 0, "turn": None}
         st["min"] = min(st["min"], level)
         st["low"] = min(st["low"] + 1, 2) if level <= LITTER_LOW_PCT else 0
@@ -704,6 +713,7 @@ async def weekly_job(cur, http, today) -> list[analysis.Alert]:
     litter = cur.fetchone()[0]
     if lines:
         extra = f"\nRobot: litter level low point {litter}%." if litter is not None else ""
+        extra += chores.week_line(cur)
         await discord(http, f"📊 **Weekly report, week of {today:%b %d}**\n" + "\n".join(lines) + extra)
     return alerts
 
@@ -883,6 +893,8 @@ async def main() -> int:
                 if not schema_ok:
                     create_schema()
                     schema_ok = True
+                    chores.start_bot(db, {"drawer": DRAWER_ROTATION, "litter": LITTER_ROTATION},
+                                     ENV("DISCORD_BOT_TOKEN", ""), DISCORD_WEBHOOK, ENV("DISCORD_CHANNEL_ID", ""))
                 if account is None:
                     account = await asyncio.wait_for(connect(), CYCLE_TIMEOUT_S)
                 await asyncio.wait_for(run_cycle(account, http), CYCLE_TIMEOUT_S)

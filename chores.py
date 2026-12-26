@@ -1,0 +1,214 @@
+"""Who emptied the drawer or topped up the litter: a history table, and an optional Discord bot
+that asks with one button per person. Without a bot, the person whose turn it was is assumed."""
+
+import asyncio
+import json
+import logging
+import threading
+from datetime import datetime, timedelta, timezone
+
+log = logging.getLogger("whisker-local.bot")
+
+TEXT = {"drawer": ("🗑️", "The waste drawer was emptied"), "litter": ("🪣", "The litter was topped up")}
+SCHEMA = """CREATE TABLE IF NOT EXISTS chores (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        serial VARCHAR(64) NOT NULL,
+        chore VARCHAR(10) NOT NULL COMMENT 'drawer or litter',
+        done_at DATETIME NOT NULL COMMENT 'UTC, when it was noticed',
+        done_by VARCHAR(80) NULL,
+        confirmed TINYINT(1) NOT NULL DEFAULT 0 COMMENT '0 = assumed from whose turn it was',
+        message_id VARCHAR(32) NULL,
+        KEY (chore, done_at))"""
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+
+
+def record(cur, serial, chore, person):
+    cur.execute("INSERT INTO chores (serial, chore, done_at, done_by) VALUES (%s,%s,%s,%s)",
+                (serial, chore, utcnow(), person))
+
+
+def confirm(cur, chore_id: int, name: str, rotations: dict) -> str | None:
+    """Save who did it, and give the next turn to the person after them. Returns the new message
+    text, or None if the chore or the name is unknown."""
+    cur.execute("SELECT serial, chore, done_at FROM chores WHERE id=%s", (chore_id,))
+    row = cur.fetchone()
+    if not row:
+        return None
+    serial, chore, done_at = row
+    names = [n for n, _ in rotations.get(chore, [])]
+    if name not in names:
+        return None
+    cur.execute("UPDATE chores SET done_by=%s, confirmed=1 WHERE id=%s", (name, chore_id))
+    text = f"{headline(chore, done_at)}\n✅ Done by **{name}**."
+    # Correcting an old one, or one whose follow-up alert is already out, doesn't move the turn.
+    cur.execute("SELECT COUNT(*) FROM chores WHERE chore=%s AND id>%s", (chore, chore_id))
+    if cur.fetchone()[0] or _alert_open(cur, serial, chore):
+        return text
+    turn = names.index(name) + 1
+    cur.execute("REPLACE INTO kv (k, v) VALUES (%s, %s)", (f"{chore}_next", str(turn)))
+    return f"{text} Next: **{names[turn % len(names)]}**."
+
+
+def _alert_open(cur, serial, chore) -> bool:
+    cur.execute("SELECT v FROM kv WHERE k=%s", (f"drawer_turn:{serial}" if chore == "drawer" else f"litter:{serial}",))
+    row = cur.fetchone()
+    if not row or not row[0]:
+        return False
+    return True if chore == "drawer" else json.loads(row[0]).get("turn") is not None
+
+
+def headline(chore, done_at) -> str:
+    icon, what = TEXT[chore]
+    return f"{icon} **{what}** (<t:{int(done_at.replace(tzinfo=timezone.utc).timestamp())}:f>)."
+
+
+def question(chore, done_at, assumed) -> str:
+    return f"{headline(chore, done_at)}\nWho did it? If nobody answers, it counts as **{assumed}**'s turn."
+
+
+def unasked(cur) -> list:
+    """Chores nobody was asked about yet. Older than a day: too late to ask."""
+    cur.execute("SELECT id, chore, done_at, done_by FROM chores WHERE message_id IS NULL AND confirmed=0 "
+                "AND done_at >= %s ORDER BY id", (utcnow() - timedelta(days=1),))
+    return list(cur.fetchall())
+
+
+def week_line(cur) -> str:
+    cur.execute("SELECT chore, done_by, confirmed FROM chores WHERE done_at >= %s AND done_by IS NOT NULL",
+                (utcnow() - timedelta(days=7),))
+    rows = cur.fetchall()
+    parts = []
+    for chore, label in (("drawer", "drawer emptied"), ("litter", "litter topped up")):
+        by = [r[1] for r in rows if r[0] == chore]
+        if by:
+            parts.append(f"{label} by " + ", ".join(f"{n} {by.count(n)}x" for n in sorted(set(by))))
+    if not parts:
+        return ""
+    guessed = sum(1 for r in rows if not r[2])
+    return "\nChores: " + "; ".join(parts) + (f" ({guessed} assumed)" if guessed else "") + "."
+
+
+# ---------------------------------------------------------------- Discord bot
+def start_bot(db, rotations: dict, token: str, webhook: str, channel: str = ""):
+    """Runs in its own thread, so a problem here never stops data collection or health alerts."""
+    if not token:
+        return None
+    if not any(len(r) > 1 for r in rotations.values()):
+        log.warning("DISCORD_BOT_TOKEN is set, but the bot needs at least two names in DRAWER_ROTATION")
+        return None
+    t = threading.Thread(target=_thread, args=(db, rotations, token, webhook, channel), daemon=True, name="bot")
+    t.start()
+    return t
+
+
+def _thread(*args):
+    try:
+        import discord
+    except ImportError:
+        log.error("discord.py isn't installed; the bot is off")
+        return
+    logging.getLogger("discord").setLevel(logging.ERROR)
+
+    async def run():
+        while True:
+            try:
+                async with make_client(discord, *args) as client:
+                    await client.start(args[2])
+            except discord.LoginFailure:
+                log.error("Discord rejected DISCORD_BOT_TOKEN; the bot is off until it's corrected")
+                return
+            except Exception as e:  # noqa: BLE001  (type only: the text could hold private data)
+                log.warning("Bot stopped (%s); trying again in 5 min", type(e).__name__)
+            await asyncio.sleep(300)
+    asyncio.run(run())
+
+
+def make_client(discord, db, rotations, token, webhook, channel):
+    def query(fn, *a):
+        conn = db()
+        try:
+            with conn.cursor() as cur:
+                return fn(cur, *a)
+        finally:
+            conn.close()
+
+    class DoneButton(discord.ui.DynamicItem[discord.ui.Button], template=r"chore:(?P<id>\d+):(?P<name>.+)"):
+        """Keeps working after a restart: everything it needs is in its custom_id."""
+
+        def __init__(self, chore_id: int, name: str):
+            super().__init__(discord.ui.Button(label=name, style=discord.ButtonStyle.primary,
+                                               custom_id=f"chore:{chore_id}:{name}"[:100]))
+            self.chore_id, self.name = chore_id, name
+
+        @classmethod
+        async def from_custom_id(cls, interaction, item, match):
+            return cls(int(match["id"]), match["name"])
+
+        async def callback(self, interaction):
+            try:
+                text = await asyncio.to_thread(query, confirm, self.chore_id, self.name, rotations)
+            except Exception as e:  # noqa: BLE001
+                log.warning("Answer not saved (%s)", type(e).__name__)
+                text = None
+            if text is None:
+                await interaction.response.send_message("That couldn't be saved. Please try again later.",
+                                                        ephemeral=True)
+            else:
+                log.info("Chore %d: done by %s", self.chore_id, self.name)
+                await interaction.response.edit_message(content=text)  # buttons stay, to correct a mistake
+
+    class Client(discord.Client):
+        async def setup_hook(self):
+            self.add_dynamic_items(DoneButton)
+            self.asker = asyncio.create_task(self.ask_loop())
+
+        async def ask_loop(self):
+            await self.wait_until_ready()
+            target, warned = None, False
+            while not self.is_closed():
+                wait = 20
+                try:
+                    if target is None:
+                        target = await self.find_channel()
+                        log.info("Bot connected; it will ask who did each chore")
+                    for row in await asyncio.to_thread(query, unasked):
+                        await self.ask(target, *row)
+                    warned = False
+                except (discord.Forbidden, discord.NotFound):
+                    if not warned:
+                        log.warning("The bot can't post in the alert channel. Invite it with this link, or allow it "
+                                    "to view the channel and send messages: https://discord.com/oauth2/authorize"
+                                    "?client_id=%s&scope=bot&permissions=3072", self.application_id)
+                    target, warned, wait = None, True, 60
+                except Exception as e:  # noqa: BLE001
+                    log.warning("Bot: %s; trying again in 5 min", type(e).__name__)
+                    wait = 300
+                await asyncio.sleep(wait)
+
+        async def find_channel(self):
+            cid = channel
+            if not cid:  # the channel the alerts already go to
+                import aiohttp
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as http:
+                    async with http.get(webhook) as r:
+                        cid = (await r.json())["channel_id"]
+            return await self.fetch_channel(int(cid))
+
+        async def ask(self, target, chore_id, chore, done_at, assumed):
+            names = [n for n, _ in rotations.get(chore, [])]
+            if len(names) < 2:
+                return
+            view = discord.ui.View(timeout=None)
+            for name in names[:25]:
+                view.add_item(DoneButton(chore_id, name))
+            msg = await target.send(question(chore, done_at, assumed), view=view,
+                                    allowed_mentions=discord.AllowedMentions.none())
+            await asyncio.to_thread(query, lambda cur: cur.execute(
+                "UPDATE chores SET message_id=%s WHERE id=%s", (str(msg.id), chore_id)))
+
+    client = Client(intents=discord.Intents.none())
+    client.DoneButton = DoneButton
+    return client
