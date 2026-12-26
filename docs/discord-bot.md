@@ -1,6 +1,6 @@
 # "Who did it?" buttons
 
-Optional. When the drawer is emptied or the litter topped up, a small Discord bot asks who did it, with one button per person. The answer is saved, and the next turn goes to the person after them. If nobody answers, it counts as the turn of whoever was next.
+Optional. When the drawer is emptied or the litter topped up, a small Discord bot asks who did it, with one button per person. The answer is saved. If nobody answers, it counts as the turn of whoever was next.
 
 You need the alert webhook and at least two names in `DRAWER_ROTATION` first.
 
@@ -12,5 +12,7 @@ You need the alert webhook and at least two names in `DRAWER_ROTATION` first.
 6. The container log now shows an invite link. Open it and choose your server.
 
 The bot finds the alert channel by itself. If the channel is private, add the bot to it. It only needs to view the channel and send messages, and it opens no ports.
+
+**Extra turns are banked:** the next turn goes to whoever has done that chore the fewest times, up to 3 turns behind. The drawer and the litter have separate balances.
 
 Tap another name to correct an answer. The history is in the `chores` table, and the weekly report counts who did what.

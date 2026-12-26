@@ -13,6 +13,7 @@ c.kv_get = lambda cur, k: kv.get(k)
 c.kv_set = lambda cur, k, v: kv.__setitem__(k, str(v))
 chores = []
 c.chores.record = lambda cur, serial, chore, person: chores.append((chore, person))
+c.chores.history = lambda cur, chore: [(p, 0) for ch, p in chores if ch == chore and p]
 
 
 def poll(full, level, status=S.READY, online=True):
@@ -41,24 +42,24 @@ assert "**Alex**" in poll(True, 100)      # back to the first person
 
 # Emptied before it was ever flagged full: counts as the turn of whoever was next
 assert poll(False, 0) is None             # closes Alex's turn; Sam is next
-assert kv["drawer_next"] == "3"
+assert len(chores) == 3
 for level in (30, 47, 52, 48, 55, 49):    # readings wobble around 50%: nobody emptied anything
     poll(False, level)
-assert kv["drawer_next"] == "3"
+assert len(chores) == 3
 poll(False, 95)
 poll(False, 0, online=False)              # offline readings don't count
-assert kv["drawer_next"] == "3"
+assert len(chores) == 3
 poll(False, 0)                            # emptied early: that was Sam's turn
 poll(False, 0)
 poll(False, 2)
-assert kv["drawer_next"] == "4"           # counted once
+assert len(chores) == 4           # counted once
 poll(False, 80)
 t2 = poll(True, 100)
 assert "**Alex**" in t2 and "still" not in t2, t2
 poll(False, 97)                           # the flag flickers, then it's emptied: still one turn
 poll(False, 0)
 poll(False, 0)
-assert kv["drawer_next"] == "5"
+assert len(chores) == 5
 
 # Each emptying is recorded once, for the person whose turn it was
 assert chores == [("drawer", p) for p in ("Alex", "Sam", "Alex", "Sam", "Alex")], chores

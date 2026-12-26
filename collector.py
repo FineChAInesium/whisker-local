@@ -480,53 +480,65 @@ def pet_visits(cur, days: int = 130):
     return out
 
 
-def whose(rotation, turn) -> str | None:
-    return rotation[int(turn) % len(rotation)][0] if rotation else None
+NOBODY = "-"  # an alert is out, but there is no rotation
+
+
+def assignee(cur, chore, rotation, current=None) -> str:
+    """Whose turn it is. Once someone has been asked, it stays theirs until it's done."""
+    names = [n for n, _ in rotation]
+    if current in names:
+        return current
+    return chores.next_up(names, chores.history(cur, chore)) or NOBODY
+
+
+def turn_text(cur, chore, rotation, person) -> tuple[str, str]:
+    """("**Name** <@id>", " (Next time: Name)")"""
+    uid = dict(rotation)[person]
+    who = f"**{person}**" + (f" <@{uid}>" if uid else "")
+    if len(rotation) < 2:
+        return who, ""
+    after = chores.next_up([n for n, _ in rotation], [*chores.history(cur, chore), (person, 1)])
+    return who, f" (Next time: {after})"
+
+
+def chore_done(cur, robot, chore, person):
+    chores.record(cur, robot.serial, chore, None if person == NOBODY else person)
+    log.info("%s: %s, counted as %s's turn", robot.name,
+             "drawer emptied" if chore == "drawer" else "litter topped up", person)
 
 
 def drawer_alerts(cur, robots) -> list[analysis.Alert]:
-    """One alert a day while a drawer is full. With DRAWER_ROTATION, the turn passes to the next
-    person each time the drawer fills up; daily reminders stay with the same person. Emptying it
-    before it's flagged full counts as the turn of whoever was next."""
+    """One alert a day while a drawer is full, to whoever's turn it is in DRAWER_ROTATION; daily
+    reminders stay with the same person. Emptying it before it's flagged full counts too."""
     alerts = []
     today = datetime.now(TZ).date()
     for r in robots:
         if not r.is_online:
             continue  # stale readings
-        key = f"drawer_turn:{r.serial}"  # turn number while full, "" once emptied
+        key = f"drawer_turn:{r.serial}"  # who was asked, "" once emptied
         turn = kv_get(cur, key)
         # The status can show e.g. "Cat Detected" while the drawer is full, so check the flag too.
         if not (r.is_waste_drawer_full or r.status in DRAWER_FULL):
             used = f"drawer_used:{r.serial}"  # "1" once there's enough in it to be worth emptying
             if r.waste_drawer_level < DRAWER_EMPTIED_PCT:
+                if turn or kv_get(cur, used):  # after an alert, or before one
+                    chore_done(cur, r, "drawer", assignee(cur, "drawer", DRAWER_ROTATION, turn))
                 if turn:
                     kv_set(cur, key, "")
-                elif kv_get(cur, used):  # before the alert
-                    turn = int(kv_get(cur, "drawer_next") or 0)
-                    kv_set(cur, "drawer_next", turn + 1)
-                if turn not in (None, ""):
-                    who = whose(DRAWER_ROTATION, turn)
-                    chores.record(cur, r.serial, "drawer", who)
-                    log.info("%s: drawer emptied, counted as %s's turn", r.name, who or "nobody")
                 if kv_get(cur, used):
                     kv_set(cur, used, "")
             elif r.waste_drawer_level >= DRAWER_USED_PCT and not kv_get(cur, used):
                 kv_set(cur, used, "1")
             continue
         reminder = bool(turn)
-        if not turn:
-            turn = int(kv_get(cur, "drawer_next") or 0)
-            kv_set(cur, key, turn)
-            kv_set(cur, "drawer_next", turn + 1)
+        person = assignee(cur, "drawer", DRAWER_ROTATION, turn)
+        if person != turn:
+            kv_set(cur, key, person)
         text = f"🗑️ **{r.name}** waste drawer is full. Empty it."
         if DRAWER_ROTATION:
-            n = len(DRAWER_ROTATION)
-            name, uid = DRAWER_ROTATION[int(turn) % n]
-            who = f"**{name}**" + (f" <@{uid}>" if uid else "")
+            who, after = turn_text(cur, "drawer", DRAWER_ROTATION, person)
             text = (f"🗑️ {who}, it's your turn: **{r.name}**'s waste drawer is "
-                    f"{'still ' if reminder else ''}full. Please empty it.")
-            if n > 1:
-                text += f" (Next time: {DRAWER_ROTATION[(int(turn) + 1) % n][0]})"
+                    f"{'still ' if reminder else ''}full. Please empty it.{after}")
         alerts.append(analysis.Alert(f"drawer:{r.serial}:{today}", "warn", text))
     return alerts
 
@@ -545,33 +557,20 @@ def litter_alerts(cur, robots) -> list[analysis.Alert]:
         key = f"litter:{r.serial}"  # min: lowest since the last refill, low: low readings in a row
         old = kv_get(cur, key)
         st = json.loads(old) if old else {"min": level, "low": 0, "turn": None}
-        due = int(kv_get(cur, "litter_next") or 0)
         if level - st["min"] >= LITTER_REFILL_RISE:
-            if st["turn"] is None:  # before the alert
-                st["turn"] = due
-                due += 1
-                kv_set(cur, "litter_next", due)
-            who = whose(LITTER_ROTATION, st["turn"])
-            chores.record(cur, r.serial, "litter", who)
-            log.info("%s: litter topped up, counted as %s's turn", r.name, who or "nobody")
+            chore_done(cur, r, "litter", assignee(cur, "litter", LITTER_ROTATION, st["turn"]))
             st = {"min": level, "low": 0, "turn": None}
         st["min"] = min(st["min"], level)
         st["low"] = min(st["low"] + 1, 2) if level <= LITTER_LOW_PCT else 0
         # Two readings in a row, and not in the middle of the night: this can wait.
         if st["low"] >= 2 and now.hour >= DAILY_HOUR:
             reminder = st["turn"] is not None
-            if not reminder:
-                st["turn"] = due
-                kv_set(cur, "litter_next", due + 1)
+            st["turn"] = assignee(cur, "litter", LITTER_ROTATION, st["turn"])
             text = f"🪣 **{r.name}** is low on litter ({level:.0f}%). Top it up."
             if LITTER_ROTATION:
-                n = len(LITTER_ROTATION)
-                name, uid = LITTER_ROTATION[st["turn"] % n]
-                who = f"**{name}**" + (f" <@{uid}>" if uid else "")
+                who, after = turn_text(cur, "litter", LITTER_ROTATION, st["turn"])
                 text = (f"🪣 {who}, it's your turn: **{r.name}** is {'still ' if reminder else ''}"
-                        f"low on litter ({level:.0f}%). Please top it up.")
-                if n > 1:
-                    text += f" (Next time: {LITTER_ROTATION[(st['turn'] + 1) % n][0]})"
+                        f"low on litter ({level:.0f}%). Please top it up.{after}")
             alerts.append(analysis.Alert(f"litter:{r.serial}:{now.date()}", "warn", text))
         new = json.dumps(st)
         if new != old:

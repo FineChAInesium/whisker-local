@@ -21,6 +21,9 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS chores (
         KEY (chore, done_at))"""
 
 
+MAX_LEAD = 3  # turns that can be banked, so nobody comes back from a trip to a long run of them
+
+
 def utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
 
@@ -30,9 +33,37 @@ def record(cur, serial, chore, person):
                 (serial, chore, utcnow(), person))
 
 
+def history(cur, chore) -> list:
+    """[(who, confirmed), ...], oldest first."""
+    cur.execute("SELECT done_by, confirmed FROM chores WHERE chore=%s AND done_by IS NOT NULL "
+                "ORDER BY done_at, id", (chore,))
+    return list(cur.fetchall())
+
+
+def leads(names, rows) -> dict:
+    """How many turns each person is ahead of whoever has done the fewest. Extra turns are banked,
+    up to MAX_LEAD. An unconfirmed one can't add to a lead: it's only a guess."""
+    n = dict.fromkeys(names, 0)
+    for who, confirmed in rows:
+        if who not in n or (n[who] and not confirmed):
+            continue
+        n[who] = min(n[who] + 1, MAX_LEAD)
+        low = min(n.values())
+        n = {k: v - low for k, v in n.items()}
+    return n
+
+
+def next_up(names, rows) -> str | None:
+    """Whoever has done it the fewest times; if that's a tie, whoever did it longest ago."""
+    if not names:
+        return None
+    n = leads(names, rows)
+    last = {who: i for i, (who, _) in enumerate(rows)}
+    return min(names, key=lambda k: (n[k], last.get(k, -1)))
+
+
 def confirm(cur, chore_id: int, name: str, rotations: dict) -> str | None:
-    """Save who did it, and give the next turn to the person after them. Returns the new message
-    text, or None if the chore or the name is unknown."""
+    """Save who did it. Returns the new message text, or None if the chore or name is unknown."""
     cur.execute("SELECT serial, chore, done_at FROM chores WHERE id=%s", (chore_id,))
     row = cur.fetchone()
     if not row:
@@ -43,13 +74,15 @@ def confirm(cur, chore_id: int, name: str, rotations: dict) -> str | None:
         return None
     cur.execute("UPDATE chores SET done_by=%s, confirmed=1 WHERE id=%s", (name, chore_id))
     text = f"{headline(chore, done_at)}\n✅ Done by **{name}**."
-    # Correcting an old one, or one whose follow-up alert is already out, doesn't move the turn.
-    cur.execute("SELECT COUNT(*) FROM chores WHERE chore=%s AND id>%s", (chore, chore_id))
-    if cur.fetchone()[0] or _alert_open(cur, serial, chore):
+    if _alert_open(cur, serial, chore):  # the next person has already been asked
         return text
-    turn = names.index(name) + 1
-    cur.execute("REPLACE INTO kv (k, v) VALUES (%s, %s)", (f"{chore}_next", str(turn)))
-    return f"{text} Next: **{names[turn % len(names)]}**."
+    rows = history(cur, chore)
+    due, ahead = next_up(names, rows), leads(names, rows)
+    text += f" Next: **{due}**"
+    if due == name or max(ahead.values()) > 1:  # otherwise it's plain turn-taking
+        text += " (" + ", ".join(f"{k} is {v} ahead" + (", the most that counts" if v == MAX_LEAD else "")
+                                 for k, v in ahead.items() if v) + ")"
+    return text + "."
 
 
 def _alert_open(cur, serial, chore) -> bool:

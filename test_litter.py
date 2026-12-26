@@ -14,6 +14,7 @@ c.kv_get = lambda cur, k: kv.get(k)
 c.kv_set = lambda cur, k, v: kv.__setitem__(k, str(v))
 chores = []
 c.chores.record = lambda cur, serial, chore, person: chores.append((chore, person))
+c.chores.history = lambda cur, chore: [(p, 0) for ch, p in chores if ch == chore and p]
 
 
 def poll(level, status=S.READY, online=True):
@@ -27,10 +28,10 @@ assert c.LITTER_ROTATION == c.DRAWER_ROTATION  # same people unless set separate
 # Topped up before any alert: one turn, for whoever was next. Wobble is not a refill.
 for level in (90, 86.5, 82.4, 86.5, 78.4, 74.3, 78.4, 75.7):
     assert poll(level) is None
-assert "litter_next" not in kv
+assert chores == []
 assert poll(90) is None
 assert poll(90) is None and poll(87) is None
-assert kv["litter_next"] == "1"
+assert len(chores) == 1
 
 # Low: needs two readings in a row, then reminds the same person until it's topped up
 assert poll(68) is None
@@ -41,7 +42,7 @@ assert "still low" in poll(66) and "**Sam**" in poll(66)
 assert poll(71) is None                         # wobble back over the line: turn is kept
 poll(68)
 assert "**Sam**" in poll(68)
-assert poll(90) is None and kv["litter_next"] == "2"
+assert poll(90) is None and len(chores) == 2
 poll(65)
 assert "**Alex**" in poll(65)
 poll(90)
@@ -57,9 +58,8 @@ assert kv == before
 assert poll(20) is None and poll(90) is None    # a single odd reading never alerts
 
 c.DAILY_HOUR = 24                               # too early in the day: wait, and don't use up a turn
-n = kv["litter_next"]
 poll(60)
-assert poll(60) is None and kv["litter_next"] == n
+assert poll(60) is None and '"turn": null' in kv["litter:X"]
 c.DAILY_HOUR = 0
 assert "it's your turn" in poll(60) and "still" not in t
 

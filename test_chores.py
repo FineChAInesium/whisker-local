@@ -63,8 +63,30 @@ def do(fn, *a):
 
 
 def next_turn(chore):
-    rows = q("SELECT v FROM kv WHERE k=%s", f"{chore}_next")
-    return int(rows[0][0]) % 2 if rows else None
+    return chores.next_up(["Alex", "Sam"], do(chores.history, chore))
+
+
+def banking():
+    two, up, lead = ["Alex", "Sam"], chores.next_up, chores.leads
+    a, s = ("Alex", 1), ("Sam", 1)
+    assert up(two, []) == "Alex" and up([], []) is None
+    assert up(two, [a]) == "Sam" and up(two, [a, s]) == "Alex" and up(two, [s, a]) == "Sam"
+    assert lead(two, [a, a, a]) == {"Alex": 3, "Sam": 0}
+    turns, rows = [], [a, a, a]                  # Alex did three in a row: Sam does three, then it alternates
+    for _ in range(5):
+        turns.append(up(two, rows))
+        rows.append((turns[-1], 1))
+    assert turns == ["Sam", "Sam", "Sam", "Alex", "Sam"], turns
+    assert lead(two, [a] * 9) == {"Alex": 3, "Sam": 0}          # no more than 3 are banked
+    assert lead(two, [a, ("Alex", 0)]) == {"Alex": 1, "Sam": 0}  # a guess can't add to a lead
+    assert lead(two, [a, ("Sam", 0)]) == {"Alex": 0, "Sam": 0}   # but it does count as a turn
+    assert lead(two, [a, ("Gone", 1), a]) == {"Alex": 2, "Sam": 0}
+    three = ["A", "B", "C"]
+    rows = []
+    for _ in range(6):
+        rows.append((up(three, rows), 1))
+    assert [r[0] for r in rows] == three * 2
+    assert up(three, [("A", 1), ("A", 1), ("B", 1), ("C", 1)]) == "B"
 
 
 async def main():
@@ -105,28 +127,36 @@ async def main():
     got = await tap(ids[1])
     assert "Done by **Sam**. Next: **Alex**" in got["edit"].replace("**.", "**."), got
     print(got["edit"])
-    assert next_turn("drawer") == 0
+    assert next_turn("drawer") == "Alex"
     got = await tap(ids[0])
-    assert "Done by **Alex**. Next: **Sam**" in got["edit"], got
-    assert next_turn("drawer") == 1
+    assert "Done by **Alex**. Next: **Sam**." in got["edit"], got
+    assert next_turn("drawer") == "Sam"
     assert q("SELECT done_by, confirmed, message_id FROM chores WHERE id=1") == [("Alex", 1, "1001")]
 
     # Litter has its own turns
     do(chores.record, "X", "litter", "Alex")
-    assert next_turn("litter") is None
     await tap("chore:2:Sam")
-    assert next_turn("litter") == 0 and next_turn("drawer") == 1
+    assert next_turn("litter") == "Alex" and next_turn("drawer") == "Sam"
 
-    # Correcting an older one changes the history, not whose turn it is
+    # Alex does it again: banked, and Sam's one turn doesn't settle it
     do(chores.record, "X", "drawer", "Sam")
-    got = await tap(ids[1])
-    assert "Done by **Sam**." in got["edit"] and "Next" not in got["edit"], got
-    assert next_turn("drawer") == 1
+    got = await tap("chore:3:Alex")
+    assert "Next: **Sam** (Alex is 2 ahead)." in got["edit"], got
+    print(got["edit"])
+    do(chores.record, "X", "drawer", "Sam")
+    got = await tap("chore:4:Sam")
+    assert "Done by **Sam**. Next: **Sam** (Alex is 1 ahead)." in got["edit"], got
+    # Correcting an old answer corrects the balance: Sam 3, Alex 0
+    await tap(ids[1])
+    got = await tap("chore:3:Sam")
+    assert "Next: **Alex** (Sam is 3 ahead, the most that counts)." in got["edit"], got
+    assert next_turn("litter") == "Alex"
+    do(lambda cur: cur.execute("DELETE FROM chores WHERE id=%s", (4,)))
 
     # The next alert is already out: its turn stays
-    do(lambda cur: cur.execute("REPLACE INTO kv (k, v) VALUES (%s, %s)", ("drawer_turn:X", "0")))
+    do(lambda cur: cur.execute("REPLACE INTO kv (k, v) VALUES (%s, %s)", ("drawer_turn:X", "Alex")))
     assert "Next" not in (await tap("chore:3:Sam"))["edit"]
-    do(lambda cur: cur.execute("REPLACE INTO kv (k, v) VALUES (%s, %s)", ("litter:X", '{"min": 60, "low": 2, "turn": 1}')))
+    do(lambda cur: cur.execute("REPLACE INTO kv (k, v) VALUES (%s, %s)", ("litter:X", '{"min": 60, "low": 2, "turn": "Sam"}')))
     assert "Next" not in (await tap("chore:2:Alex"))["edit"]
 
     # Unknown name or chore: nothing is saved
@@ -140,5 +170,6 @@ async def main():
     assert chores.start_bot(db, ROT, "", "hook") is None
     assert chores.start_bot(db, {"drawer": [("Alex", "")]}, "t", "hook") is None
 
+banking()
 asyncio.run(main())
 print("all tests passed")
