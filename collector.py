@@ -38,9 +38,19 @@ URGENT_MENTION = ENV("URGENT_MENTION", "@here")   # "" to never ping
 # Robot weight readings Whisker hasn't tied to a cat after this long are matched by weight instead.
 FALLBACK_HOURS = float(ENV("FALLBACK_HOURS", "6"))
 # Who empties the drawer, in turn: "Name,Name" or "Name:discord_user_id,..." to ping them.
-DRAWER_ROTATION = [(name.strip(), uid.strip()) for name, _, uid in
-                   (p.partition(":") for p in ENV("DRAWER_ROTATION", "").split(",")) if name.strip()]
+
+
+def parse_rotation(text):
+    return [(name.strip(), uid.strip()) for name, _, uid in
+            (p.partition(":") for p in text.split(",")) if name.strip()]
+
+
+DRAWER_ROTATION = parse_rotation(ENV("DRAWER_ROTATION", ""))
+LITTER_ROTATION = parse_rotation(ENV("LITTER_ROTATION") or ENV("DRAWER_ROTATION", ""))
+LITTER_LOW_PCT = float(ENV("LITTER_LOW_PCT", "70"))  # 0 = no litter alerts
+LITTER_REFILL_RISE = 10  # a rise of this many points counts as a refill (readings wobble by about 4)
 DRAWER_EMPTIED_PCT = 50  # below this (and not flagged full) the drawer counts as emptied
+DRAWER_USED_PCT = 60  # emptying it before it's flagged full counts as a turn from this level up
 OFFLINE_MINUTES = int(ENV("OFFLINE_MINUTES", "60"))
 COLLECT_FAIL_MINUTES = float(ENV("COLLECT_FAIL_MINUTES", "60"))  # then alert that collection stopped
 CYCLE_TIMEOUT_S = 15 * 60
@@ -153,7 +163,7 @@ async def discord(http: aiohttp.ClientSession, text: str, ping: bool = False):
         log.warning("No DISCORD_WEBHOOK_URL set; would have sent: %s", text)
         return
     content = (f"{URGENT_MENTION} " if ping and URGENT_MENTION else "") + text
-    users = [uid for _, uid in DRAWER_ROTATION if uid and f"<@{uid}>" in text]
+    users = [uid for _, uid in {*DRAWER_ROTATION, *LITTER_ROTATION} if uid and f"<@{uid}>" in text]
     payload = {"content": content[:1990],
                "allowed_mentions": {"parse": ["everyone"] if ping else [], "users": users}}
     try:
@@ -470,7 +480,8 @@ def pet_visits(cur, days: int = 130):
 
 def drawer_alerts(cur, robots) -> list[analysis.Alert]:
     """One alert a day while a drawer is full. With DRAWER_ROTATION, the turn passes to the next
-    person each time the drawer fills up; daily reminders stay with the same person."""
+    person each time the drawer fills up; daily reminders stay with the same person. Emptying it
+    before it's flagged full counts as the turn of whoever was next."""
     alerts = []
     today = datetime.now(TZ).date()
     for r in robots:
@@ -480,8 +491,20 @@ def drawer_alerts(cur, robots) -> list[analysis.Alert]:
         turn = kv_get(cur, key)
         # The status can show e.g. "Cat Detected" while the drawer is full, so check the flag too.
         if not (r.is_waste_drawer_full or r.status in DRAWER_FULL):
-            if turn and r.waste_drawer_level < DRAWER_EMPTIED_PCT:
-                kv_set(cur, key, "")
+            used = f"drawer_used:{r.serial}"  # "1" once there's enough in it to be worth emptying
+            if r.waste_drawer_level < DRAWER_EMPTIED_PCT:
+                if turn:
+                    kv_set(cur, key, "")
+                elif kv_get(cur, used):
+                    early = int(kv_get(cur, "drawer_next") or 0)
+                    kv_set(cur, "drawer_next", early + 1)
+                    if DRAWER_ROTATION:
+                        log.info("%s: drawer emptied early, counted as %s's turn", r.name,
+                                 DRAWER_ROTATION[early % len(DRAWER_ROTATION)][0])
+                if kv_get(cur, used):
+                    kv_set(cur, used, "")
+            elif r.waste_drawer_level >= DRAWER_USED_PCT and not kv_get(cur, used):
+                kv_set(cur, used, "1")
             continue
         reminder = bool(turn)
         if not turn:
@@ -498,6 +521,52 @@ def drawer_alerts(cur, robots) -> list[analysis.Alert]:
             if n > 1:
                 text += f" (Next time: {DRAWER_ROTATION[(int(turn) + 1) % n][0]})"
         alerts.append(analysis.Alert(f"drawer:{r.serial}:{today}", "warn", text))
+    return alerts
+
+
+def litter_alerts(cur, robots) -> list[analysis.Alert]:
+    """One alert a day while the litter is low, with LITTER_ROTATION taking turns like the drawer.
+    Topping it up before the alert counts as the turn of whoever was next."""
+    alerts = []
+    now = datetime.now(TZ)
+    for r in robots:
+        # Only trust readings with the globe at rest. 0 means Whisker sent no level.
+        if (LITTER_LOW_PCT <= 0 or not r.is_online or not r.litter_level
+                or r.status not in {LitterBoxStatus.READY, *DRAWER_FULL}):
+            continue
+        level = float(r.litter_level)
+        key = f"litter:{r.serial}"  # min: lowest since the last refill, low: low readings in a row
+        old = kv_get(cur, key)
+        st = json.loads(old) if old else {"min": level, "low": 0, "turn": None}
+        due = int(kv_get(cur, "litter_next") or 0)
+        if level - st["min"] >= LITTER_REFILL_RISE:
+            if st["turn"] is None:
+                kv_set(cur, "litter_next", due + 1)
+                if LITTER_ROTATION:
+                    log.info("%s: litter refilled early, counted as %s's turn", r.name,
+                             LITTER_ROTATION[due % len(LITTER_ROTATION)][0])
+            st = {"min": level, "low": 0, "turn": None}
+        st["min"] = min(st["min"], level)
+        st["low"] = min(st["low"] + 1, 2) if level <= LITTER_LOW_PCT else 0
+        # Two readings in a row, and not in the middle of the night: this can wait.
+        if st["low"] >= 2 and now.hour >= DAILY_HOUR:
+            reminder = st["turn"] is not None
+            if not reminder:
+                st["turn"] = due
+                kv_set(cur, "litter_next", due + 1)
+            text = f"🪣 **{r.name}** is low on litter ({level:.0f}%). Top it up."
+            if LITTER_ROTATION:
+                n = len(LITTER_ROTATION)
+                name, uid = LITTER_ROTATION[st["turn"] % n]
+                who = f"**{name}**" + (f" <@{uid}>" if uid else "")
+                text = (f"🪣 {who}, it's your turn: **{r.name}** is {'still ' if reminder else ''}"
+                        f"low on litter ({level:.0f}%). Please top it up.")
+                if n > 1:
+                    text += f" (Next time: {LITTER_ROTATION[(st['turn'] + 1) % n][0]})"
+            alerts.append(analysis.Alert(f"litter:{r.serial}:{now.date()}", "warn", text))
+        new = json.dumps(st)
+        if new != old:
+            kv_set(cur, key, new)
     return alerts
 
 
@@ -553,6 +622,7 @@ async def run_cycle(account: Account, http):
         visits = pet_visits(cur)
         now_local = datetime.now(TZ)
         alerts = robot_alerts(robots) + drawer_alerts(cur, robots) + stale_alerts(cur, robots)
+        alerts += litter_alerts(cur, robots)
         done = {}  # marked only after the alerts are out, so a failed send is retried
 
         # robot offline means "no visits" is probably just missing data

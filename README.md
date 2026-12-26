@@ -47,7 +47,8 @@ For charts, also fill in **Grafana database password**, install **Grafana** from
 | ⚠️ Weight change | The 7-day median is 5% or more off the 28 days before |
 | ⚠️ Long visits | Visits run clearly longer than normal over 3 days, or several very long ones in a day |
 | ⚠️ Overnight visits | More than usual between 00:00 and 06:00 |
-| 🗑️ Drawer full | Once a day until emptied; `DRAWER_ROTATION=Alex,Sam` takes turns |
+| 🗑️ Drawer full | Once a day until emptied; `DRAWER_ROTATION=Alex,Sam` takes turns, and emptying it early counts as one |
+| 🪣 Litter low | Once a day at 70% or below, taking turns the same way (`LITTER_ROTATION`, `LITTER_LOW_PCT`) |
 | 🔧 📡 | Robot fault or offline |
 | 🚨 Collection stopped | No successful check for an hour, e.g. Whisker's API changed |
 | 🐾 📊 | Daily recap and weekly report |
@@ -70,7 +71,7 @@ docker compose exec -T db sh -c 'mariadb-dump -uroot -p"$MARIADB_ROOT_PASSWORD" 
 docker compose down                                          # stop; add -v to also DELETE all data
 ```
 
-Tests: `python test_analysis.py`, `test_drawer.py` and `test_health.py` (after `pip install -r requirements.txt`).
+Tests: `python test_analysis.py`, `test_drawer.py`, `test_litter.py` and `test_health.py` (after `pip install -r requirements.txt`).
 
 ## Acknowledgements
 

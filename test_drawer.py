@@ -37,6 +37,27 @@ print(t)
 assert poll(False, 0) is None
 assert "**Alex**" in poll(True, 100)      # back to the first person
 
+# Emptied before it was ever flagged full: counts as the turn of whoever was next
+assert poll(False, 0) is None             # closes Alex's turn; Sam is next
+assert kv["drawer_next"] == "3"
+for level in (30, 47, 52, 48, 55, 49):    # readings wobble around 50%: nobody emptied anything
+    poll(False, level)
+assert kv["drawer_next"] == "3"
+poll(False, 95)
+poll(False, 0, online=False)              # offline readings don't count
+assert kv["drawer_next"] == "3"
+poll(False, 0)                            # emptied early: that was Sam's turn
+poll(False, 0)
+poll(False, 2)
+assert kv["drawer_next"] == "4"           # counted once
+poll(False, 80)
+t2 = poll(True, 100)
+assert "**Alex**" in t2 and "still" not in t2, t2
+poll(False, 97)                           # the flag flickers, then it's emptied: still one turn
+poll(False, 0)
+poll(False, 0)
+assert kv["drawer_next"] == "5"
+
 # Only the person whose turn it is gets pinged
 sent = []
 
