@@ -114,6 +114,9 @@ SCHEMA = [
         k VARCHAR(64) PRIMARY KEY,
         v VARCHAR(255) NOT NULL)""",
     chores.SCHEMA,
+    """ALTER TABLE chores ADD COLUMN IF NOT EXISTS answered_at DATETIME NULL COMMENT 'UTC'""",
+    """ALTER TABLE chores ADD COLUMN IF NOT EXISTS closed TINYINT(1) NOT NULL DEFAULT 0
+        COMMENT '1 = the buttons are gone'""",
 ]
 # Run after the ALTERs above (the view uses duration_s). Handy for Grafana / ad-hoc queries.
 SCHEMA.append("""CREATE OR REPLACE VIEW daily_pet_stats AS

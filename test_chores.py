@@ -187,6 +187,50 @@ async def main():
     assert q("SELECT confirmed FROM chores WHERE id=%s", new) == [(0,)]
     do(lambda cur: cur.execute("DELETE FROM chores WHERE id=%s", (new,)))
 
+    # Buttons go an hour after the last answer, or after a day without one
+    edits = []
+
+    class Asked:
+        def get_partial_message(self, mid):
+            async def edit(**kw):
+                edits.append((mid, kw))
+                if mid == 9:
+                    raise discord.NotFound(SimpleNamespace(status=404, reason=""), "gone")
+            return SimpleNamespace(edit=edit)
+
+    def backdate(cid, mid, **ago):
+        for col, delta in ago.items():
+            do(lambda cur: cur.execute(f"UPDATE chores SET {col}=%s, message_id=%s WHERE id=%s",
+                                       (chores.utcnow() - delta, str(mid), cid)))
+
+    async def tidy():
+        edits.clear()
+        for row in do(chores.to_close):
+            await client.close_question(Asked(), *row)
+        return edits
+    hour, minute = chores.timedelta(hours=1), chores.timedelta(minutes=1)
+    made = []
+    for mid in (7, 8, 9):
+        do(chores.record, "Y", "litter", "Sam")
+        made.append(q("SELECT MAX(id) FROM chores")[0][0])
+        backdate(made[-1], mid, done_at=20 * hour)
+    assert await tidy() == []                              # unanswered overnight: still open
+    await tap(f"chore:{made[0]}:Alex")
+    backdate(made[0], 7, answered_at=59 * minute)
+    assert await tidy() == []                              # still time to fix a slip
+    await tap(f"chore:{made[0]}:Sam")                      # which starts the hour again
+    backdate(made[0], 7, answered_at=61 * minute)
+    assert await tidy() == [(7, {"view": None})]           # the answer stays, the buttons go
+    assert await tidy() == []                              # once
+    backdate(made[1], 8, done_at=25 * hour)
+    [(mid, kw)] = await tidy()
+    assert mid == 8 and kw["view"] is None and "Nobody answered, so it counts as **Sam**" in kw["content"], kw
+    print(kw["content"])
+    backdate(made[2], 9, done_at=25 * hour)
+    assert len(await tidy()) == 1 and await tidy() == []   # a deleted message is only tried once
+    for cid in made:
+        do(lambda cur, cid=cid: cur.execute("DELETE FROM chores WHERE id=%s", (cid,)))
+
     # Unknown name or chore: nothing is saved
     assert "error" in await tap("chore:3:Mallory") and "error" in await tap("chore:99:Sam")
     assert q("SELECT done_by FROM chores WHERE id=3") == [("Sam",)]

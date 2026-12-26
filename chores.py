@@ -18,7 +18,11 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS chores (
         done_by VARCHAR(80) NULL,
         confirmed TINYINT(1) NOT NULL DEFAULT 0 COMMENT '0 = assumed from whose turn it was',
         message_id VARCHAR(32) NULL,
+        answered_at DATETIME NULL COMMENT 'UTC',
+        closed TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 = the buttons are gone',
         KEY (chore, done_at))"""
+CLOSE_AFTER = timedelta(hours=1)  # after the last answer, so there's time to fix a slip
+GIVE_UP_AFTER = timedelta(days=1)  # when nobody answers
 
 
 MAX_LEAD = 3  # turns that can be banked, so nobody comes back from a trip to a long run of them
@@ -72,7 +76,7 @@ def confirm(cur, chore_id: int, name: str, rotations: dict) -> str | None:
     names = [n for n, _ in rotations.get(chore, [])]
     if name not in names:
         return None
-    cur.execute("UPDATE chores SET done_by=%s, confirmed=1 WHERE id=%s", (name, chore_id))
+    cur.execute("UPDATE chores SET done_by=%s, confirmed=1, answered_at=%s WHERE id=%s", (name, utcnow(), chore_id))
     text = f"{headline(chore, done_at)}\n✅ Done by **{name}**{f' (changed from {before})' if answered and before != name else ''}."
     if _alert_open(cur, serial, chore):  # the next person has already been asked
         return text
@@ -121,6 +125,14 @@ def unasked(cur) -> list:
     """Chores nobody was asked about yet. Older than a day: too late to ask."""
     cur.execute("SELECT id, chore, done_at, done_by FROM chores WHERE message_id IS NULL AND confirmed=0 "
                 "AND done_at >= %s ORDER BY id", (utcnow() - timedelta(days=1),))
+    return list(cur.fetchall())
+
+
+def to_close(cur) -> list:
+    """Questions whose buttons should go now."""
+    cur.execute("SELECT id, message_id, chore, done_at, done_by, confirmed FROM chores WHERE closed=0 AND "
+                "message_id IS NOT NULL AND ((confirmed=1 AND answered_at < %s) OR (confirmed=0 AND done_at < %s))",
+                (utcnow() - CLOSE_AFTER, utcnow() - GIVE_UP_AFTER))
     return list(cur.fetchall())
 
 
@@ -261,6 +273,8 @@ def make_client(discord, db, rotations, token, webhook, channel):
                         log.info("Bot connected; it will ask who did each chore")
                     for row in await asyncio.to_thread(query, unasked):
                         await self.ask(target, *row)
+                    for row in await asyncio.to_thread(query, to_close):
+                        await self.close_question(target, *row)
                     warned = False
                 except (discord.Forbidden, discord.NotFound):
                     if not warned:
@@ -281,6 +295,16 @@ def make_client(discord, db, rotations, token, webhook, channel):
                     async with http.get(webhook) as r:
                         cid = (await r.json())["channel_id"]
             return await self.fetch_channel(int(cid))
+
+        async def close_question(self, target, chore_id, message_id, chore, done_at, who, answered):
+            change = {} if answered else {
+                "content": f"{headline(chore, done_at)}\nNobody answered, so it counts as **{who}**'s turn."}
+            try:
+                await target.get_partial_message(int(message_id)).edit(view=None, **change)
+            except discord.NotFound:
+                pass  # someone deleted the message
+            await asyncio.to_thread(query, lambda cur: cur.execute(
+                "UPDATE chores SET closed=1 WHERE id=%s", (chore_id,)))
 
         async def ask(self, target, chore_id, chore, done_at, assumed):
             names = [n for n, _ in rotations.get(chore, [])]
