@@ -13,7 +13,8 @@ import discord
 
 import chores
 
-ROT = {"drawer": [("Alex", ""), ("Sam", "42")], "litter": [("Alex", ""), ("Sam", "42")]}
+ROT = {"drawer": [("Alex", ""), ("Sam", "42")], "litter": [("Alex", ""), ("Sam", "42")],
+       "helpers": [("Cat sitter", "")]}
 KV = "CREATE TABLE IF NOT EXISTS kv (k VARCHAR(64) PRIMARY KEY, v VARCHAR(255) NOT NULL)"
 
 if os.environ.get("TEST_DB") == "1":
@@ -133,7 +134,7 @@ async def main():
         await client.ask(Channel(), *row)
     assert do(chores.unasked) == [] or list(do(chores.unasked)) == []
     text, labels, ids = sent[0]
-    assert labels == ["Alex", "Sam"] and "counts as **Alex**'s turn" in text, sent
+    assert labels == ["Alex", "Sam", "Cat sitter"] and "counts as **Alex**'s turn" in text, sent
     print(text)
     assert "(1 assumed)" in do(chores.week_line)
 
@@ -186,6 +187,20 @@ async def main():
     assert "Save it as done by **Sam**?" in got["ask"], got
     assert q("SELECT confirmed FROM chores WHERE id=%s", new) == [(0,)]
     do(lambda cur: cur.execute("DELETE FROM chores WHERE id=%s", (new,)))
+
+    # A cat sitter is saved, but moves nobody's balance
+    before = chores.leads(["Alex", "Sam"], do(chores.history, "drawer"))
+    due = next_turn("drawer")
+    do(chores.record, "Y", "drawer", due)
+    cid = q("SELECT MAX(id) FROM chores")[0][0]
+    got = await tap(f"chore:{cid}:Cat sitter")
+    assert f"Done by **Cat sitter**. It doesn't count as anyone's turn. Next: **{due}**" in got["edit"], got
+    print(got["edit"])
+    assert chores.leads(["Alex", "Sam"], do(chores.history, "drawer")) == before and next_turn("drawer") == due
+    assert "Cat sitter 1x" in do(chores.week_line)
+    got = await tap(f"chore:{cid}:Sam")                    # picked by mistake: can be changed like any other
+    assert "Done by **Sam** (changed from Cat sitter)" in got["edit"], got
+    do(lambda cur: cur.execute("DELETE FROM chores WHERE id=%s", (cid,)))
 
     # Buttons go an hour after the last answer, or after a day without one
     edits = []
@@ -240,7 +255,7 @@ async def main():
 
     # Off unless there's a token and someone to choose between
     assert chores.start_bot(db, ROT, "", "hook") is None
-    assert chores.start_bot(db, {"drawer": [("Alex", "")]}, "t", "hook") is None
+    assert chores.start_bot(db, {"drawer": [("Alex", "")], "helpers": [("A", ""), ("B", "")]}, "t", "hook") is None
 
 banking()
 asyncio.run(main())

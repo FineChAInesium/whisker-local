@@ -5,7 +5,7 @@
 - Emptying the waste drawer before the "full" alert now counts as a turn in `DRAWER_ROTATION`, for whoever was next.
 - New alert when the litter is low, with the same turn-taking (`LITTER_ROTATION`, `LITTER_LOW_PCT`).
 - Optional Discord bot that asks who did each chore, a `chores` table with the history, and a count in the weekly report (`DISCORD_BOT_TOKEN`, see `docs/discord-bot.md`).
-- Extra turns are banked: the next one goes to whoever has done that chore the fewest times, up to 3 behind.
+- Extra turns are banked: the next one goes to whoever has done that chore the fewest times, up to 3 behind. A cat sitter can be picked without counting (`CHORE_HELPERS`).
 
 ## 1.0.0
 

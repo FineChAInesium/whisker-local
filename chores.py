@@ -37,6 +37,11 @@ def record(cur, serial, chore, person):
                 (serial, chore, utcnow(), person))
 
 
+def helpers(rotations) -> list:
+    """People who can be picked but don't take turns, like a cat sitter: saved, but not counted."""
+    return [n for n, _ in rotations.get("helpers", [])]
+
+
 def history(cur, chore) -> list:
     """[(who, confirmed), ...], oldest first."""
     cur.execute("SELECT done_by, confirmed FROM chores WHERE chore=%s AND done_by IS NOT NULL "
@@ -74,10 +79,12 @@ def confirm(cur, chore_id: int, name: str, rotations: dict) -> str | None:
         return None
     serial, chore, done_at, before, answered = row
     names = [n for n, _ in rotations.get(chore, [])]
-    if name not in names:
+    if name not in names + helpers(rotations):
         return None
     cur.execute("UPDATE chores SET done_by=%s, confirmed=1, answered_at=%s WHERE id=%s", (name, utcnow(), chore_id))
     text = f"{headline(chore, done_at)}\n✅ Done by **{name}**{f' (changed from {before})' if answered and before != name else ''}."
+    if name not in names:
+        text += " It doesn't count as anyone's turn."
     if _alert_open(cur, serial, chore):  # the next person has already been asked
         return text
     rows = history(cur, chore)
@@ -94,7 +101,7 @@ def check_first(cur, chore_id: int, name: str, rotations: dict) -> str | None:
     confirm() saves it, or refuses an unknown name."""
     cur.execute("SELECT chore, done_at, done_by, confirmed FROM chores WHERE id=%s", (chore_id,))
     row = cur.fetchone()
-    if not row or name not in [n for n, _ in rotations.get(row[0], [])]:
+    if not row or name not in [n for n, _ in rotations.get(row[0], [])] + helpers(rotations):
         return None
     _, done_at, before, answered = row
     if answered and before != name:
@@ -159,7 +166,7 @@ def start_bot(db, rotations: dict, token: str, webhook: str, channel: str = ""):
     """Runs in its own thread, so a problem here never stops data collection or health alerts."""
     if not token:
         return None
-    if not any(len(r) > 1 for r in rotations.values()):
+    if not any(len(rotations.get(c, [])) > 1 for c in TEXT):
         log.warning("DISCORD_BOT_TOKEN is set, but the bot needs at least two names in DRAWER_ROTATION")
         return None
     t = threading.Thread(target=_thread, args=(db, rotations, token, webhook, channel), daemon=True, name="bot")
@@ -232,8 +239,9 @@ def make_client(discord, db, rotations, token, webhook, channel):
     class DoneButton(discord.ui.DynamicItem[discord.ui.Button], template=r"chore:(?P<id>\d+):(?P<name>.+)"):
         """Keeps working after a restart: everything it needs is in its custom_id."""
 
-        def __init__(self, chore_id: int, name: str):
-            super().__init__(discord.ui.Button(label=name, style=discord.ButtonStyle.primary,
+        def __init__(self, chore_id: int, name: str, counts: bool = True):
+            style = discord.ButtonStyle.primary if counts else discord.ButtonStyle.secondary
+            super().__init__(discord.ui.Button(label=name, style=style,
                                                custom_id=f"chore:{chore_id}:{name}"[:100]))
             self.chore_id, self.name = chore_id, name
 
@@ -311,8 +319,8 @@ def make_client(discord, db, rotations, token, webhook, channel):
             if len(names) < 2:
                 return
             view = discord.ui.View(timeout=None)
-            for name in names[:25]:
-                view.add_item(DoneButton(chore_id, name))
+            for name in (names + helpers(rotations))[:25]:
+                view.add_item(DoneButton(chore_id, name, counts=name in names))
             msg = await target.send(question(chore, done_at, assumed), view=view,
                                     allowed_mentions=discord.AllowedMentions.none())
             await asyncio.to_thread(query, lambda cur: cur.execute(

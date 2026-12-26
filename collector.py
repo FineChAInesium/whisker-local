@@ -48,6 +48,7 @@ def parse_rotation(text):
 
 DRAWER_ROTATION = parse_rotation(ENV("DRAWER_ROTATION", ""))
 LITTER_ROTATION = parse_rotation(ENV("LITTER_ROTATION") or ENV("DRAWER_ROTATION", ""))
+CHORE_HELPERS = parse_rotation(ENV("CHORE_HELPERS", ""))  # can be picked in the bot, but take no turns
 LITTER_LOW_PCT = float(ENV("LITTER_LOW_PCT", "70"))  # 0 = no litter alerts
 LITTER_REFILL_RISE = 10  # a rise of this many points counts as a refill (readings wobble by about 4)
 DRAWER_EMPTIED_PCT = 50  # below this (and not flagged full) the drawer counts as emptied
@@ -895,7 +896,8 @@ async def main() -> int:
                 if not schema_ok:
                     create_schema()
                     schema_ok = True
-                    chores.start_bot(db, {"drawer": DRAWER_ROTATION, "litter": LITTER_ROTATION},
+                    chores.start_bot(db, {"drawer": DRAWER_ROTATION, "litter": LITTER_ROTATION,
+                                          "helpers": CHORE_HELPERS},
                                      ENV("DISCORD_BOT_TOKEN", ""), DISCORD_WEBHOOK, ENV("DISCORD_CHANNEL_ID", ""))
                 if account is None:
                     account = await asyncio.wait_for(connect(), CYCLE_TIMEOUT_S)
