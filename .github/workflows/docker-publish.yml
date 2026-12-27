@@ -30,6 +30,7 @@ jobs:
           python test_litter.py
           python test_chores.py
           python test_vet.py
+          python test_report.py
           python test_health.py
           bash -n setup.sh
 

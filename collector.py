@@ -669,6 +669,12 @@ async def run_cycle(account: Account, http):
                         f" ({readings(n)} in that time couldn't be matched to a cat, so check in person.)"))
                 alerts.append(a)
 
+        wk = now_local.date().isocalendar()
+        tag = f"{wk.year}-W{wk.week}"
+        weekly = ENV("FORCE_WEEKLY") == "1" or (now_local.hour >= DAILY_HOUR and now_local.weekday() == WEEKLY_DAY
+                                                and kv_get(cur, "weekly_done") != tag)
+        recap, extra = {}, []  # on the weekly report's day, the recap goes into it
+
         if now_local.hour >= DAILY_HOUR:
             yesterday = now_local.date() - timedelta(days=1)
             if kv_get(cur, "daily_done") != yesterday.isoformat():
@@ -688,23 +694,22 @@ async def run_cycle(account: Account, http):
                         a2.append(low)
                     per_cat[name], counts[name] = a + a2, s["visits"]
                     lines.append(summary_line(s, h))
+                    recap[name] = short_line(yesterday, s)
                 alerts.extend(analysis.drop_if_no_data(per_cat, counts))
                 if counts and not any(counts.values()):
-                    lines.append("_No visits recorded for any cat: the robot was probably off or offline._")
+                    extra.append("_No visits recorded for any cat: the robot was probably off or offline._")
                 if n := unmatched_readings(cur, midnight(yesterday), midnight(now_local.date())):
-                    lines.append(f"_{readings(n)} couldn't be matched to a cat and {'are' if n > 1 else 'is'}n't counted._")
-                if DAILY_SUMMARY and lines:
-                    await discord(http, f"🐾 **Recap for {yesterday:%a %b %d}**\n" + "\n".join(lines))
+                    extra.append(f"_{readings(n)} on {yesterday:%a} couldn't be matched to a cat and {'are' if n > 1 else 'is'}n't counted._")
+                if not DAILY_SUMMARY:
+                    recap, extra = {}, []
+                elif lines and not weekly:
+                    await discord(http, f"🐾 **Recap for {yesterday:%a %b %d}**\n" + "\n".join(lines + extra))
                 done["daily_done"] = yesterday.isoformat()
 
-        forced = ENV("FORCE_WEEKLY") == "1"
-        if forced or (now_local.hour >= DAILY_HOUR and now_local.weekday() == WEEKLY_DAY):
-            wk = now_local.date().isocalendar()
-            tag = f"{wk.year}-W{wk.week}"
-            if kv_get(cur, "weekly_done") != tag or ENV("FORCE_WEEKLY") == "1":
-                alerts.extend(await weekly_job(cur, http, now_local.date()))
-                if ENV("FORCE_WEEKLY") != "1":  # a forced test run shouldn't skip Sunday's
-                    done["weekly_done"] = tag
+        if weekly:
+            alerts.extend(await weekly_job(cur, http, now_local.date(), recap, extra))
+            if ENV("FORCE_WEEKLY") != "1":  # a forced test run shouldn't skip Sunday's
+                done["weekly_done"] = tag
 
         await send_alerts(cur, http, alerts)
         for k, v in done.items():
@@ -713,7 +718,7 @@ async def run_cycle(account: Account, http):
         conn.close()
 
 
-async def weekly_job(cur, http, today) -> list[analysis.Alert]:
+async def weekly_job(cur, http, today, recap: dict, extra: list) -> list[analysis.Alert]:
     """Weekly: fill visit gaps from the robot log, check 3-month trends, post a weekly report."""
     infer_old_visits(cur)
     compute_durations(cur)
@@ -727,10 +732,10 @@ async def weekly_job(cur, http, today) -> list[analysis.Alert]:
         a, s = analysis.check_long_term(name, v, today, TZ, LONG_WEIGHT_PCT)
         if a:
             alerts.append(a)
-        line = (f"• **{name}**: {s['week_visits']} visits this week "
-                f"({s['per_day_week']:.1f}/day vs {s['per_day_90']:.1f}/day over 3 months)")
+        line = (f"• **{name}**: {visit_count(s['week_visits'])} "
+                f"({s['per_day_week']:.1f} a day, usually {s['per_day_90']:.1f})")
         if "weight_now" in s:
-            line += (f", weight {s['weight_now']:.2f} lb "
+            line += (f", 30-day weight {s['weight_now']:.2f} lb "
                      f"({s['weight_3mo_pct']:+.1f}% vs 3 months ago)")
         h = habits.get(name, [])
         wk = [(ts, d) for ts, d in h if analysis.local_day(ts, TZ) >= week_start]
@@ -739,26 +744,39 @@ async def weekly_job(cur, http, today) -> list[analysis.Alert]:
         old_d = [d for _, d in old if d and d > 0]
         if wk_d and old_d:
             line += (f", typical visit {analysis.fmt_s(statistics.median(wk_d))} "
-                     f"(3 months: {analysis.fmt_s(statistics.median(old_d))})")
+                     f"(usually {analysis.fmt_s(statistics.median(old_d))})")
         night = lambda rs: sum(1 for ts, _ in rs if NIGHT[0] <= ts.astimezone(TZ).hour < NIGHT[1])  # noqa: E731
         old_weeks = max(len({analysis.local_day(ts, TZ) for ts, _ in old}) / 7, 1)
-        line += f", {night(wk)} overnight (usually {night(old) / old_weeks:.1f}/week)"
+        line += f", {night(wk)} overnight (usually {night(old) / old_weeks:.1f})"
         lines.append(line)
         length = dict(lengths.get(name, []))
         lines += [f"  ⚠️ {note}" for note in analysis.week_notes(
             [(ts, w, length.get(ts)) for ts, w in v], today, TZ, NIGHT, active)]
+        if name in recap:
+            lines.append(recap[name])
     cur.execute("""SELECT ROUND(MIN(litter_level_pct)) FROM robot_status
                    WHERE ts >= UTC_TIMESTAMP() - INTERVAL 7 DAY""")
     litter = cur.fetchone()[0]
     if lines:
-        extra = f"\nRobot: litter level low point {litter}%." if litter is not None else ""
-        extra += chores.week_line(cur)
-        await discord(http, f"📊 **Weekly report, week of {today:%b %d}**\n" + "\n".join(lines) + extra)
+        lines += extra
+        robot = f"\nRobot: litter level low point {litter}%." if litter is not None else ""
+        robot += chores.week_line(cur)
+        await discord(http, f"📊 **Weekly report, week of {today:%b %d}**\n" + "\n".join(lines) + robot)
     return alerts
 
 
+def visit_count(n: int) -> str:
+    return f"{n} visit{'' if n == 1 else 's'}"
+
+
+def short_line(day, s: dict) -> str:
+    """The recap for one cat, when it's part of the weekly report."""
+    return (f"  {day:%a}: {visit_count(s['visits'])}" + ("" if s["learning"] else f" (normal {s['visit_mean']:.1f})")
+            + (f", {s['weight']:.2f} lb" if "weight" in s else ""))
+
+
 def summary_line(s: dict, h: dict | None = None) -> str:
-    line = f"• **{s['name']}**: {s['visits']} visits"
+    line = f"• **{s['name']}**: {visit_count(s['visits'])}"
     if s["learning"]:
         line += " (still learning what's normal)"
     else:
