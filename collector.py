@@ -705,6 +705,8 @@ async def weekly_job(cur, http, today) -> list[analysis.Alert]:
     compute_durations(cur)
     visits = pet_visits(cur)
     habits = pet_habits(cur, days=91)
+    lengths = pet_habits(cur, days=100)
+    active = {analysis.local_day(ts, TZ) for v in visits.values() for ts, _ in v}
     week_start = today - timedelta(days=7)
     alerts, lines = [], []
     for name, v in sorted(visits.items()):
@@ -728,6 +730,9 @@ async def weekly_job(cur, http, today) -> list[analysis.Alert]:
         old_weeks = max(len({analysis.local_day(ts, TZ) for ts, _ in old}) / 7, 1)
         line += f", {night(wk)} overnight (usually {night(old) / old_weeks:.1f}/week)"
         lines.append(line)
+        length = dict(lengths.get(name, []))
+        lines += [f"  ⚠️ {note}" for note in analysis.week_notes(
+            [(ts, w, length.get(ts)) for ts, w in v], today, TZ, NIGHT, active)]
     cur.execute("""SELECT ROUND(MIN(litter_level_pct)) FROM robot_status
                    WHERE ts >= UTC_TIMESTAMP() - INTERVAL 7 DAY""")
     litter = cur.fetchone()[0]

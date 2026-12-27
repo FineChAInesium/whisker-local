@@ -52,7 +52,7 @@ For charts, also fill in **Grafana database password**, install **Grafana** from
 | 🪣 Litter low | Once a day at 70% or below, taking turns the same way (`LITTER_ROTATION`, `LITTER_LOW_PCT`) |
 | 🔧 📡 | Robot fault or offline |
 | 🚨 Collection stopped | No successful check for an hour, e.g. Whisker's API changed |
-| 🐾 📊 | Daily recap and weekly report |
+| 🐾 📊 | Daily recap, and a weekly report that points out unusual weeks and slow changes |
 
 **Who did it?** An optional [Discord bot](docs/discord-bot.md) asks who emptied the drawer or topped up the litter, and keeps the history.
 

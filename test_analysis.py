@@ -92,6 +92,34 @@ assert "3 days in a row" in longer.text and longer.key.endswith(str(DAY - timede
 assert low(2, 2, 1, 0)[0] and low(2, 2, 0, 0, off=(0, 1))[0] is None  # a data gap isn't a low day
 assert low(2, 2, 1, 1, days=8)[0] is None                            # still learning
 
+# Weekly report: outside the usual range, and slow changes
+def weekly(change=lambda back, w, d: (w, d), skip=lambda back, hour: False, days=13 * 7, off=()):
+    """Three visits a day; `back` = days before the report. Returns the notes for the week before DAY."""
+    rnd, recs = random.Random(4), []
+    for back in range(days, 0, -1):
+        d = DAY - timedelta(days=back)
+        for hour in (3, 9, 15):
+            if not skip(back, hour):
+                w, s = change(back, 11 + rnd.uniform(-0.1, 0.1), rnd.randint(80, 100))
+                recs.append((datetime(d.year, d.month, d.day, hour, tzinfo=TZ).astimezone(timezone.utc), w, s))
+    active = {DAY - timedelta(days=b) for b in range(1, days + 1) if b not in off}
+    return analysis.week_notes(recs, DAY, TZ, (0, 6), active)
+
+
+assert weekly() == []
+n = weekly(lambda b, w, s: (w * (1 + 0.006 * max(0, 8 - (b - 1) // 7)), s))
+assert len(n) == 1 and n[0].startswith("weight has been slowly going up for 8 weeks: 11.0"), n
+print(n[0])
+n = weekly(lambda b, w, s: (w * (0.95 if b <= 7 else 1), s))
+assert len(n) == 1 and n[0].startswith("weight lower than in the last 12 weeks"), n
+n = weekly(lambda b, w, s: (w, s * (2 if b <= 7 else 1)))
+assert len(n) == 1 and n[0].startswith("typical visit higher") and "(was 1m" in n[0], n
+gone = lambda b, h: b <= 7 and h == 15 or b <= 7 and b % 2 and h == 9  # noqa: E731
+n = weekly(skip=gone)
+assert len(n) == 1 and n[0].startswith("visits lower than in the last 12 weeks: 10 (was 21 to 21)"), n
+assert weekly(skip=gone, off=(2,)) == []          # a day without data: the counts aren't judged
+assert weekly(skip=gone, days=7 * 7) == []        # too few weeks to know what's usual
+
 # Visit length + overnight visits
 def habits(days=30, today=None, seed=2):
     rnd = random.Random(seed)

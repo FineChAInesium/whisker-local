@@ -3,6 +3,7 @@
 ## Unreleased
 
 - New alert when a cat uses the box less than usual two days in a row. The one-day rule can't notice this for a cat that goes about twice a day.
+- The weekly report points out what's clearly outside a cat's range for the past 12 weeks, and weight or visit length slowly going up or down over 8 weeks.
 - The daily recap says when a weight reading couldn't be matched to a cat.
 
 ## 1.1.0

@@ -249,6 +249,69 @@ def check_long_term(name: str, visits: list[tuple[datetime, float]], today: date
     return alert, s
 
 
+# What the weekly report compares with the 12 weeks before:
+# (name, how to show it, smallest change that counts as a share of normal, and as a number)
+WEEK_MEASURES = {
+    "weight": ("weight", lambda x: f"{x:.2f} lb", 0.02, 0),
+    "length": ("typical visit", lambda x: fmt_s(x), 0.40, 0),
+    "visits": ("visits", lambda x: f"{x:.0f}", 0.35, 4),
+    "overnight": ("overnight visits", lambda x: f"{x:.0f}", 0, 4),
+}
+STEADY = {"weight": 0.03, "length": 0.40}  # total change over 8 weeks that counts as a slow rise or fall
+STEADY_WEEKS = 8
+
+
+def week_stats(recs, end: date, tz: ZoneInfo, night, active: set[date]) -> dict:
+    """The 7 days before `end`. recs: (ts_utc, weight or None, seconds or None). Counts are None when
+    a day has no visits from any cat: that's a data gap."""
+    days = {end - timedelta(days=i) for i in range(1, 8)}
+    r = [x for x in recs if local_day(x[0], tz) in days]
+    weights = [w for _, w, _ in r if w]
+    lengths = [d for _, _, d in r if d and d > 0]
+    full = days <= active
+    return {"weight": statistics.median(weights) if len(weights) >= 5 else None,
+            "length": statistics.median(lengths) if len(lengths) >= 5 else None,
+            "visits": len(r) if full else None,
+            "overnight": sum(night[0] <= ts.astimezone(tz).hour < night[1] for ts, _, _ in r) if full else None}
+
+
+def week_notes(recs, today: date, tz: ZoneInfo, night, active: set[date]) -> list[str]:
+    """What stands out in the 7 days before `today`: clearly outside the range of the 12 weeks
+    before, or slowly moving one way. The daily rules can't see slow changes."""
+    recs = [x for x in recs if today - timedelta(days=13 * 7) <= local_day(x[0], tz) < today]
+    weeks = [week_stats(recs, today - timedelta(days=7 * i), tz, night, active) for i in range(12, -1, -1)]
+    notes = []
+    for key, (label, show, share, least) in WEEK_MEASURES.items():
+        vals = [w[key] for w in weeks]
+        now, prev = vals[-1], [x for x in vals[:-1] if x is not None]
+        if now is None or len(prev) < 8:
+            continue
+        if key in STEADY and (first := _steady(vals[-STEADY_WEEKS:], STEADY[key])) is not None:
+            notes.append(f"{label} has been slowly going {'up' if now > first else 'down'} for {STEADY_WEEKS} weeks: "
+                         f"{show(first)} → {show(now)} ({(now - first) / first * 100:+.0f}%)")
+            continue
+        med = statistics.median(prev)
+        if (not min(prev) <= now <= max(prev)
+                and abs(now - med) >= max(med * share, least, 2.5 * statistics.pstdev(prev))):
+            notes.append(f"{label} {'higher' if now > med else 'lower'} than in the last {len(prev)} weeks: "
+                         f"{show(now)} (was {show(min(prev))} to {show(max(prev))})")
+    return notes
+
+
+def _steady(vals, share: float) -> float | None:
+    """The first value, if the weeks move one way: at least 80% of all pairs do, and the typical
+    slope adds up to `share`. One missing week is fine."""
+    p = [(i, x) for i, x in enumerate(vals) if x is not None]
+    if len(p) < len(vals) - 1 or vals[-1] is None:
+        return None
+    slopes = [(b[1] - a[1]) / (b[0] - a[0]) for i, a in enumerate(p) for b in p[i + 1:]]
+    slope = statistics.median(slopes)
+    same_way = sum(s * slope > 0 for s in slopes) / len(slopes)
+    change = abs(slope) * (len(vals) - 1) / statistics.median(x for _, x in p)
+    first = p[0][1]
+    return first if same_way >= 0.8 and change >= share and (vals[-1] - first) * slope > 0 else None
+
+
 def usual_per_day(visits, tz, today: date, cfg: Config) -> float | None:
     base = _baseline_counts(visits, tz, today - timedelta(days=cfg.baseline_days),
                             today - timedelta(days=1))
