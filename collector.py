@@ -463,14 +463,22 @@ def infer_old_visits(cur, older_than: timedelta = timedelta(days=7), since: time
         log.info("Inferred %d visits from robot weight events (%d unmatched)", len(rows), skipped)
 
 
-def unmatched_readings(cur, hours: float) -> int:
-    """Weight readings in the last `hours` that aren't tied to any cat."""
+def unmatched_readings(cur, start: datetime, end: datetime) -> int:
+    """Weight readings from `start` up to `end` that aren't tied to any cat."""
     cur.execute("""SELECT COUNT(*) FROM robot_events e
-                   WHERE e.action LIKE %s AND e.ts >= %s
+                   WHERE e.action LIKE %s AND e.ts >= %s AND e.ts < %s
                      AND NOT EXISTS (SELECT 1 FROM visits v
                                      WHERE v.ts BETWEEN e.ts - INTERVAL 2 MINUTE AND e.ts + INTERVAL 2 MINUTE)""",
-                (WEIGHT_EVENT + "%", naive_utc(utcnow() - timedelta(hours=hours))))
+                (WEIGHT_EVENT + "%", naive_utc(start), naive_utc(end)))
     return cur.fetchone()[0]
+
+
+def midnight(day) -> datetime:
+    return datetime(day.year, day.month, day.day, tzinfo=TZ)
+
+
+def readings(n: int) -> str:
+    return f"{n} weight reading{'s' if n > 1 else ''}"
 
 
 def pet_visits(cur, days: int = 130):
@@ -642,10 +650,9 @@ async def run_cycle(account: Account, http):
         for name, v in visits.items():
             usual = analysis.usual_per_day(v, TZ, now_local.date(), CFG)
             if robots_ok and (a := analysis.check_no_visit(name, v[-1][0], utcnow(), usual, CFG)):
-                if n := unmatched_readings(cur, CFG.no_visit_hours):
+                if n := unmatched_readings(cur, utcnow() - timedelta(hours=CFG.no_visit_hours), utcnow()):
                     a = dataclasses.replace(a, text=a.text + (
-                        f" ({n} weight reading{'s' if n > 1 else ''} in that time couldn't be matched "
-                        "to a cat, so check in person.)"))
+                        f" ({readings(n)} in that time couldn't be matched to a cat, so check in person.)"))
                 alerts.append(a)
 
         if now_local.hour >= DAILY_HOUR:
@@ -653,15 +660,25 @@ async def run_cycle(account: Account, http):
             if kv_get(cur, "daily_done") != yesterday.isoformat():
                 lines, per_cat, counts = [], {}, {}
                 habits = pet_habits(cur)
+                active = {analysis.local_day(ts, TZ) for v in visits.values() for ts, _ in v}
                 for name, v in sorted(visits.items()):
                     a, s = analysis.check_daily(name, v, yesterday, TZ, CFG)
                     a2, h = analysis.check_habits(name, habits.get(name, []), yesterday, TZ, CFG,
                                                   night=NIGHT)
+                    if low := analysis.check_low_days(name, v, yesterday, TZ, CFG, active):
+                        if n := unmatched_readings(cur, midnight(yesterday - timedelta(days=1)),
+                                                   midnight(now_local.date())):
+                            low = dataclasses.replace(low, text=low.text + (
+                                f" ({readings(n)} in the last 2 days couldn't be matched to a cat, "
+                                "so there may have been more.)"))
+                        a2.append(low)
                     per_cat[name], counts[name] = a + a2, s["visits"]
                     lines.append(summary_line(s, h))
                 alerts.extend(analysis.drop_if_no_data(per_cat, counts))
                 if counts and not any(counts.values()):
                     lines.append("_No visits recorded for any cat: the robot was probably off or offline._")
+                if n := unmatched_readings(cur, midnight(yesterday), midnight(now_local.date())):
+                    lines.append(f"_{readings(n)} couldn't be matched to a cat and {'are' if n > 1 else 'is'}n't counted._")
                 if DAILY_SUMMARY and lines:
                     await discord(http, f"🐾 **Recap for {yesterday:%a %b %d}**\n" + "\n".join(lines))
                 done["daily_done"] = yesterday.isoformat()

@@ -75,6 +75,23 @@ lt, _ = analysis.check_long_term("Luna", make(days=125), DAY + timedelta(days=1)
 assert lt is None
 print(analysis.check_long_term("Milo", slow, DAY + timedelta(days=1), TZ)[0].text)
 
+# Two low days in a row, for a cat that goes about twice a day
+def low(*last, days=35, off=()):
+    v = make(days=days, per_day=2, last_days=[(n, 11.0) for n in last], seed=3)
+    active = {DAY - timedelta(days=i) for i in range(days + 1)} - {DAY - timedelta(days=i) for i in off}
+    return analysis.check_low_days("Milo", v, DAY, TZ, CFG, active), v
+
+
+x, v = low(2, 2, 1, 1)
+assert x and x.severity == "warn" and "2 days in a row" in x.text and "1x on Tue Dec 15, 1x on Wed Dec 16" in x.text, x
+assert keys(analysis.check_daily("Milo", v, DAY, TZ, CFG)[0]) == []  # the one-day rule can't see it
+print(x.text)
+assert low(2, 2, 2, 1)[0] is None and low(2, 1, 1, 2)[0] is None     # one low day, or back to normal
+longer = low(2, 1, 1, 1)[0]
+assert "3 days in a row" in longer.text and longer.key.endswith(str(DAY - timedelta(days=2)))
+assert low(2, 2, 1, 0)[0] and low(2, 2, 0, 0, off=(0, 1))[0] is None  # a data gap isn't a low day
+assert low(2, 2, 1, 1, days=8)[0] is None                            # still learning
+
 # Visit length + overnight visits
 def habits(days=30, today=None, seed=2):
     rnd = random.Random(seed)

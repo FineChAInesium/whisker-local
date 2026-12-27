@@ -18,6 +18,7 @@ class Config:
     weight_recent_days: int = 7    # "recent" weight window
     weight_outlier_pct: float = 25.0  # ignore readings this far off (misattributed cat)
     no_visit_hours: float = 24.0   # no visit at all for this long = urgent
+    low_day_share: float = 0.6     # a day at or below this share of normal is a low day
 
 
 @dataclass
@@ -97,6 +98,34 @@ def check_daily(name: str, visits: list[tuple[datetime, float]], day: date,
                     f"{rec_med:.2f} lb last {cfg.weight_recent_days} days vs "
                     f"{base_med:.2f} lb before."))
     return alerts, summary
+
+
+def check_low_days(name: str, visits: list[tuple[datetime, float]], day: date, tz: ZoneInfo,
+                   cfg: Config, active: set[date]) -> Alert | None:
+    """Two or more low days in a row, ending on `day`. check_daily can't see this for a cat that
+    normally goes about twice a day: one visit is never far enough from normal by itself.
+    active: days when any cat used the box; the others are data gaps, not low days."""
+    base = _baseline_counts(visits, tz, day - timedelta(days=cfg.baseline_days + 1), day - timedelta(days=2))
+    if len(base) < cfg.min_baseline_days:
+        return None
+    mean = statistics.fmean(base)
+    counts: dict[date, int] = {}
+    for ts, _ in visits:
+        d = local_day(ts, tz)
+        counts[d] = counts.get(d, 0) + 1
+    low = []  # newest first
+    d = day
+    while len(low) < cfg.baseline_days and d in active and counts.get(d, 0) <= mean * cfg.low_day_share:
+        low.append(d)
+        d -= timedelta(days=1)
+    if len(low) < 2:
+        return None
+    shown = ", ".join(f"{counts.get(d, 0)}x on {d:%a %b %d}" for d in reversed(low[:2]))
+    # keyed by the first low day, so one stretch is reported once
+    return Alert(f"low_days:{name}:{low[-1]}", "warn",
+        f"**{name}** has used the box less than usual **{len(low)} days in a row**: {shown} "
+        f"(normal {mean:.1f} a day). Check for normal-sized clumps. Straining, or little or no urine, "
+        f"needs a vet right away.")
 
 
 def check_habits(name: str, recs: list[tuple[datetime, int | None]], day: date,

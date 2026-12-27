@@ -44,6 +44,7 @@ For charts, also fill in **Grafana database password**, install **Grafana** from
 |---|---|
 | 🚨 No visits | A cat has no visit for 24 h while the robot is online |
 | ⚠️ Visits high/low | Yesterday's count is far from that cat's 28-day normal |
+| ⚠️ Low days in a row | At 60% or less of normal two days running; sent once per stretch |
 | ⚠️ Weight change | The 7-day median is 5% or more off the 28 days before |
 | ⚠️ Long visits | Visits run clearly longer than normal over 3 days, or several very long ones in a day |
 | ⚠️ Overnight visits | More than usual between 00:00 and 06:00 |

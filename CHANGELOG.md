@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- New alert when a cat uses the box less than usual two days in a row. The one-day rule can't notice this for a cat that goes about twice a day.
+- The daily recap says when a weight reading couldn't be matched to a cat.
+
 ## 1.1.0
 
 - Emptying the waste drawer before the "full" alert now counts as a turn in `DRAWER_ROTATION`, for whoever was next.
