@@ -3,5 +3,6 @@
 !analysis.py
 !chores.py
 !collector.py
+!vet.py
 !backfill.py
 !replay.py

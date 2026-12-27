@@ -1,7 +1,9 @@
 """Who emptied the drawer or topped up the litter: a history table, and an optional Discord bot
-that asks with one button per person. Without a bot, the person whose turn it was is assumed."""
+that asks with one button per person. Without a bot, the person whose turn it was is assumed.
+The bot also answers /vet with a PDF report about a cat (vet.py)."""
 
 import asyncio
+import io
 import json
 import logging
 import threading
@@ -162,14 +164,14 @@ def week_line(cur) -> str:
 FAILED = "That couldn't be saved. Please try again later."
 
 
-def start_bot(db, rotations: dict, token: str, webhook: str, channel: str = ""):
+def start_bot(db, rotations: dict, token: str, webhook: str, channel: str = "", report=None):
     """Runs in its own thread, so a problem here never stops data collection or health alerts."""
     if not token:
         return None
-    if not any(len(rotations.get(c, [])) > 1 for c in TEXT):
+    if not report and not any(len(rotations.get(c, [])) > 1 for c in TEXT):
         log.warning("DISCORD_BOT_TOKEN is set, but the bot needs at least two names in DRAWER_ROTATION")
         return None
-    t = threading.Thread(target=_thread, args=(db, rotations, token, webhook, channel), daemon=True, name="bot")
+    t = threading.Thread(target=_thread, args=(db, rotations, token, webhook, channel, report), daemon=True, name="bot")
     t.start()
     return t
 
@@ -196,7 +198,7 @@ def _thread(*args):
     asyncio.run(run())
 
 
-def make_client(discord, db, rotations, token, webhook, channel):
+def make_client(discord, db, rotations, token, webhook, channel, report=None):
     def query(fn, *a):
         conn = db()
         try:
@@ -272,13 +274,17 @@ def make_client(discord, db, rotations, token, webhook, channel):
 
         async def ask_loop(self):
             await self.wait_until_ready()
-            target, warned = None, False
+            target, warned, commands = None, False, not report
             while not self.is_closed():
                 wait = 20
                 try:
                     if target is None:
                         target = await self.find_channel()
+                        self.channel_id = target.id
                         log.info("Bot connected; it will ask who did each chore")
+                    if not commands:
+                        commands = True
+                        await self.add_commands(target.guild)
                     for row in await asyncio.to_thread(query, unasked):
                         await self.ask(target, *row)
                     for row in await asyncio.to_thread(query, to_close):
@@ -294,6 +300,16 @@ def make_client(discord, db, rotations, token, webhook, channel):
                     log.warning("Bot: %s; trying again in 5 min", type(e).__name__)
                     wait = 300
                 await asyncio.sleep(wait)
+
+        async def add_commands(self, guild):
+            try:
+                self.tree.copy_global_to(guild=guild)
+                await self.tree.sync(guild=guild)
+                log.info("The /vet command is ready")
+            except discord.HTTPException as e:  # the buttons still work without it
+                log.warning("The /vet command couldn't be added (%s). Open the bot's invite link again: "
+                            "https://discord.com/oauth2/authorize?client_id=%s&scope=bot+applications.commands"
+                            "&permissions=3072", type(e).__name__, self.application_id)
 
         async def find_channel(self):
             cid = channel
@@ -328,4 +344,56 @@ def make_client(discord, db, rotations, token, webhook, channel):
 
     client = Client(intents=discord.Intents.none())
     client.DoneButton, client.SureButton = DoneButton, SureButton
+    client.channel_id = None
+    if report:
+        _add_vet(discord, client, query, report)
     return client
+
+
+def _add_vet(discord, client, query, report):
+    import vet
+    client.tree = discord.app_commands.CommandTree(client)
+
+    @client.tree.command(name="vet", description="Litter box report about a cat, to show or send to a vet")
+    @discord.app_commands.describe(cat="Which cat", notes="What you've noticed, printed at the top of the report",
+                                   share="Show it to everyone in this channel (otherwise only you see it)")
+    async def vet_command(interaction, cat: str, notes: discord.app_commands.Range[str, 0, 1000] = "", share: bool = False):
+        if interaction.channel_id != client.channel_id:  # only people who can see the alerts get the reports
+            where = f"<#{client.channel_id}>" if client.channel_id else "the alert channel, in a minute"
+            await interaction.response.send_message(f"Please use this in {where}.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=not share, thinking=True)
+
+        async def file(summary=""):
+            data = await asyncio.to_thread(vet.pdf, facts, notes, summary)
+            return discord.File(io.BytesIO(data), vet.filename(facts))
+        try:
+            facts = await asyncio.to_thread(query, report.facts, cat)
+            if facts is None:
+                await interaction.followup.send("I don't know that cat. Pick one from the list.", ephemeral=True)
+                return
+            text = (f"Report for **{facts['name']}**. If a cat is straining, or passing little or no urine, "
+                    "don't wait: call a vet now.")
+            wants = report.wants(interaction.user.id)
+            msg = await interaction.followup.send(text + ("\n_Adding a short AI summary; the report is complete without it._" if wants else ""),
+                                                  file=await file(), ephemeral=not share, wait=True,
+                                                  allowed_mentions=discord.AllowedMentions.none())
+            log.info("Vet report made")
+        except Exception as e:  # noqa: BLE001
+            log.warning("Vet report failed (%s)", type(e).__name__)
+            await interaction.followup.send("The report couldn't be made. Please try again later.", ephemeral=True)
+            return
+        if wants:
+            try:
+                summary = await report.summary(facts)
+                if summary:
+                    await msg.edit(content=text, attachments=[await file(summary)])
+                else:
+                    await msg.edit(content=text + "\n_No AI summary this time; the report is complete without it._")
+            except Exception as e:  # noqa: BLE001  (the report itself has been sent)
+                log.warning("Summary not added (%s)", type(e).__name__)
+
+    @vet_command.autocomplete("cat")
+    async def cats(interaction, current: str):
+        names = await asyncio.to_thread(query, report.cats)
+        return [discord.app_commands.Choice(name=n, value=n) for n in names if current.lower() in n.lower()][:25]

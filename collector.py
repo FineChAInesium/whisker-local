@@ -23,6 +23,7 @@ from pylitterbot.utils import to_timestamp
 
 import analysis
 import chores
+import vet
 
 log = logging.getLogger("whisker-local")
 
@@ -48,6 +49,7 @@ def parse_rotation(text):
 
 DRAWER_ROTATION = parse_rotation(ENV("DRAWER_ROTATION", ""))
 LITTER_ROTATION = parse_rotation(ENV("LITTER_ROTATION") or ENV("DRAWER_ROTATION", ""))
+VET_SUMMARY_FOR = {x.strip() for x in ENV("VET_SUMMARY_FOR", "").split(",") if x.strip()}
 CHORE_HELPERS = parse_rotation(ENV("CHORE_HELPERS", ""))  # can be picked in the bot, but take no turns
 LITTER_LOW_PCT = float(ENV("LITTER_LOW_PCT", "70"))  # 0 = no litter alerts
 LITTER_REFILL_RISE = 10  # a rise of this many points counts as a refill (readings wobble by about 4)
@@ -471,6 +473,18 @@ def unmatched_readings(cur, start: datetime, end: datetime) -> int:
                                      WHERE v.ts BETWEEN e.ts - INTERVAL 2 MINUTE AND e.ts + INTERVAL 2 MINUTE)""",
                 (WEIGHT_EVENT + "%", naive_utc(start), naive_utc(end)))
     return cur.fetchone()[0]
+
+
+def pet_names(cur) -> list:
+    cur.execute("SELECT name FROM pets ORDER BY name")
+    return [r[0] for r in cur.fetchall()]
+
+
+def vet_facts(cur, name: str) -> dict | None:
+    if name not in pet_names(cur):
+        return None
+    now = utcnow()
+    return vet.facts(cur, name, now, TZ, NIGHT, CFG, unmatched=unmatched_readings(cur, now - timedelta(days=30), now))
 
 
 def midnight(day) -> datetime:
@@ -920,7 +934,8 @@ async def main() -> int:
                     schema_ok = True
                     chores.start_bot(db, {"drawer": DRAWER_ROTATION, "litter": LITTER_ROTATION,
                                           "helpers": CHORE_HELPERS},
-                                     ENV("DISCORD_BOT_TOKEN", ""), DISCORD_WEBHOOK, ENV("DISCORD_CHANNEL_ID", ""))
+                                     ENV("DISCORD_BOT_TOKEN", ""), DISCORD_WEBHOOK, ENV("DISCORD_CHANNEL_ID", ""),
+                                     vet.Report(pet_names, vet_facts, DATA_DIR / "summary", VET_SUMMARY_FOR))
                 if account is None:
                     account = await asyncio.wait_for(connect(), CYCLE_TIMEOUT_S)
                 await asyncio.wait_for(run_cycle(account, http), CYCLE_TIMEOUT_S)

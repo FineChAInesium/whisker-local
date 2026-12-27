@@ -1,8 +1,10 @@
-# "Who did it?" buttons
+# Discord bot
 
-Optional. When the drawer is emptied or the litter topped up, a small Discord bot asks who did it, with one button per person. The answer is saved. If nobody answers, it counts as the turn of whoever was next.
+Optional. It does two things: it asks who did a chore, and it makes a report for the vet.
 
-You need the alert webhook and at least two names in `DRAWER_ROTATION` first.
+## Setup
+
+You need the alert webhook first. For the chore buttons, also set at least two names in `DRAWER_ROTATION`.
 
 1. Open the [Discord Developer Portal](https://discord.com/developers/applications), choose **New Application** and give it a name.
 2. Under **Installation**, set **Install Link** to **None** and save.
@@ -12,6 +14,21 @@ You need the alert webhook and at least two names in `DRAWER_ROTATION` first.
 6. The container log now shows an invite link. Open it and choose your server.
 
 The bot finds the alert channel by itself. If the channel is private, add the bot to it. It only needs to view the channel and send messages, and it opens no ports.
+
+## Report for the vet
+
+Type `/vet` in the alert channel and pick a cat. You get a PDF with the cat's weight, visits, visit length and recent alerts, compared with what's usual for that cat. Add what you've noticed under `notes`. Only you see the report, unless you set `share` to True.
+
+It isn't a diagnosis, and it can't tell urine from stool. If a cat is straining, or passing little or no urine, call a vet right away instead.
+
+<details><summary>Adding a summary from your own program</summary>
+
+Set `VET_SUMMARY_FOR` to the Discord user IDs that should get one. Your program must touch `summary/ready` in the data folder at least every 3 minutes. For those users' reports, the bot then writes `summary/ID.json` there, with numbers only, and waits up to 150 seconds for `summary/ID.txt`. The text goes at the top of the report, marked as written by AI. Without an answer, the report stays as it is.
+</details>
+
+## "Who did it?" buttons
+
+When the drawer is emptied or the litter topped up, the bot asks who did it, with one button per person. The answer is saved. If nobody answers, it counts as the turn of whoever was next.
 
 **Extra turns are banked:** the next turn goes to whoever has done that chore the fewest times, up to 3 turns behind. The drawer and the litter have separate balances.
 

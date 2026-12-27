@@ -56,6 +56,8 @@ For charts, also fill in **Grafana database password**, install **Grafana** from
 
 **Who did it?** An optional [Discord bot](docs/discord-bot.md) asks who emptied the drawer or topped up the litter, and keeps the history.
 
+**Going to the vet?** Type `/vet` to the same bot for a PDF about one cat: weight, visits, and what has changed.
+
 Pattern alerts need 10 days of history for a cat. Each alert is sent once. Thresholds and all other settings are in [`.env.example`](.env.example); after changing `.env`, run `./setup.sh` again.
 
 ## Good to know

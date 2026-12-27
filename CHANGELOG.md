@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `/vet` in the Discord bot makes a PDF report about one cat, to show or send to a vet.
+
 ## 1.2.0
 
 - New alert when a cat uses the box less than usual two days in a row. The one-day rule can't notice this for a cat that goes about twice a day.
