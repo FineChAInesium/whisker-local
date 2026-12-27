@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
 
 - `/vet` in the Discord bot makes a PDF report about one cat, to show or send to a vet.
 
