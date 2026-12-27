@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.1
 
 - On the weekly report's day, the recap is part of the report instead of a second message, and the report is shorter.
 
