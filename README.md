@@ -16,7 +16,6 @@ Your Litter-Robot 4 history in your own database, with long-term trends and heal
 
 - **You control it.** The history sits in a MariaDB database on your own computer. Query it, back it up, or use it in other tools.
 - **It lasts.** Nothing is deleted after a set time, and what's been collected stays yours if you cancel a plan or Whisker changes its app.
-- **It's free.** In Whisker's own app, longer history and pattern tracking are part of the paid [Whisker+](https://www.litter-robot.com/whisker-plus) plan (checked December 2026). This was built on an account with Whisker+ and [hasn't been tested without it](#good-to-know).
 
 New data still comes from Whisker's cloud: every 15 minutes it reads your robot's activity and each cat's weight and visits, using your own Whisker login.
 
