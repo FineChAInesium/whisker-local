@@ -1,6 +1,6 @@
 """Who emptied the drawer or topped up the litter: a history table, and an optional Discord bot
 that asks with one button per person. Without a bot, the person whose turn it was is assumed.
-The bot also answers /vet with a PDF report about a cat (vet.py)."""
+The bot also answers /vet with a PDF report about a cat (vet.py), and /vomit (vomit.py)."""
 
 import asyncio
 import io
@@ -269,7 +269,7 @@ def make_client(discord, db, rotations, token, webhook, channel, report=None):
 
     class Client(discord.Client):
         async def setup_hook(self):
-            self.add_dynamic_items(DoneButton, SureButton)
+            self.add_dynamic_items(DoneButton, SureButton, *([self.Fix] if report else []))
             self.asker = asyncio.create_task(self.ask_loop())
 
         async def ask_loop(self):
@@ -289,6 +289,8 @@ def make_client(discord, db, rotations, token, webhook, channel, report=None):
                         await self.ask(target, *row)
                     for row in await asyncio.to_thread(query, to_close):
                         await self.close_question(target, *row)
+                    if report:
+                        await self.close_vomits()
                     warned = False
                 except (discord.Forbidden, discord.NotFound):
                     if not warned:
@@ -305,9 +307,9 @@ def make_client(discord, db, rotations, token, webhook, channel, report=None):
             try:
                 self.tree.copy_global_to(guild=guild)
                 await self.tree.sync(guild=guild)
-                log.info("The /vet command is ready")
+                log.info("The /vet and /vomit commands are ready")
             except discord.HTTPException as e:  # the buttons still work without it
-                log.warning("The /vet command couldn't be added (%s). Open the bot's invite link again: "
+                log.warning("The commands couldn't be added (%s). Open the bot's invite link again: "
                             "https://discord.com/oauth2/authorize?client_id=%s&scope=bot+applications.commands"
                             "&permissions=3072", type(e).__name__, self.application_id)
 
@@ -352,12 +354,22 @@ def make_client(discord, db, rotations, token, webhook, channel, report=None):
 
 def _add_vet(discord, client, query, report):
     import vet
+    import vomit
     client.tree = discord.app_commands.CommandTree(client)
+    vomit.add_command(discord, client, query, report.cats, report.tz, report.photos)
+    choices = discord.app_commands.choices
+    levels = [discord.app_commands.Choice(name=n, value=n) for n in ("Normal", "Less than usual", "More than usual", "Not sure")]
 
     @client.tree.command(name="vet", description="Litter box report about a cat, to show or send to a vet")
-    @discord.app_commands.describe(cat="Which cat", notes="What you've noticed, printed at the top of the report",
+    @choices(appetite=levels, thirst=levels)
+    @discord.app_commands.describe(cat="Which cat", appetite="Eating, as far as you can tell", thirst="Drinking, as far as you can tell",
+                                   since="When the problem started, if there is one", medicine="Medicine or supplements",
+                                   food="Usual food, and any recent change", notes="Anything else you've noticed",
                                    share="Show it to everyone in this channel (otherwise only you see it)")
-    async def vet_command(interaction, cat: str, notes: discord.app_commands.Range[str, 0, 1000] = "", share: bool = False):
+    async def vet_command(interaction, cat: str, appetite: str, thirst: str, since: discord.app_commands.Range[str, 0, 200] = "",
+                          medicine: discord.app_commands.Range[str, 0, 300] = "", food: discord.app_commands.Range[str, 0, 300] = "",
+                          notes: discord.app_commands.Range[str, 0, 1000] = "", share: bool = False):
+        answers = [("Appetite", appetite), ("Thirst", thirst), ("Problem started", since), ("Medicine", medicine), ("Food", food)]
         if interaction.channel_id != client.channel_id:  # only people who can see the alerts get the reports
             where = f"<#{client.channel_id}>" if client.channel_id else "the alert channel, in a minute"
             await interaction.response.send_message(f"Please use this in {where}.", ephemeral=True)
@@ -365,7 +377,7 @@ def _add_vet(discord, client, query, report):
         await interaction.response.defer(ephemeral=not share, thinking=True)
 
         async def file(summary=""):
-            data = await asyncio.to_thread(vet.pdf, facts, notes, summary)
+            data = await asyncio.to_thread(vet.pdf, facts, notes, summary, answers, report.photos)
             return discord.File(io.BytesIO(data), vet.filename(facts))
         try:
             facts = await asyncio.to_thread(query, report.facts, cat)

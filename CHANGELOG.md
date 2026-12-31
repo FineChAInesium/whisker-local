@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0
+
+- `/vomit` in the Discord bot logs vomiting, with hairballs kept apart. The log, and any photos, go in the `/vet` report. Photos aren't shown in the channel.
+- `/vet` now asks about appetite and thirst, and has optional fields for when the problem started, medicine and food.
+- New alert on the same day when a cat uses the box 3 times within 2 hours (`FREQUENT_VISITS`, `FREQUENT_HOURS`).
+
 ## 1.3.1
 
 - On the weekly report's day, the recap is part of the report instead of a second message, and the report is shorter.

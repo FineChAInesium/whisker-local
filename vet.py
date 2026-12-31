@@ -8,12 +8,13 @@ import statistics
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Callable
 from xml.sax.saxutils import escape
 
 import analysis
+import vomit
 
 KG = 0.45359237
 ROWS = [("Visits a day", "per_day"), ("Weight", "weight"), ("Typical visit", "length"),
@@ -84,6 +85,9 @@ def facts(cur, name: str, now: datetime, tz, night, cfg, unmatched: int = 0) -> 
     if hours and hours >= cfg.no_visit_hours:
         notes.insert(0, f"No visit recorded for {hours:.0f} hours")
 
+    sick = vomit.facts(cur, name, today, tz)
+    notes += sick.get("notes", [])
+
     days = []
     for back in range(14):
         d = today - timedelta(days=back)
@@ -103,7 +107,7 @@ def facts(cur, name: str, now: datetime, tz, night, cfg, unmatched: int = 0) -> 
             "weights": [(today - timedelta(days=7 * i), week_weight(7 * i)) for i in range(52, -1, -1)],
             "daily": [(d, day_of.count(d) if d in active else None)
                       for d in (today - timedelta(days=i) for i in range(30, 0, -1))],
-            "unmatched": unmatched, "night": night}
+            "unmatched": unmatched, "night": night, "vomit": sick}
 
 
 def for_summary(f: dict) -> str:
@@ -125,6 +129,8 @@ class Report:
     folder: Path
     summary_for: set = field(default_factory=set)
     wait_s: float = 150
+    tz: tzinfo = timezone.utc
+    photos: Path = Path("/data/vomit")
 
     def wants(self, user_id) -> bool:
         """Only when the other program is there: it touches `ready` at least every 3 minutes."""
@@ -157,14 +163,14 @@ def filename(f: dict) -> str:
     return f"{slug}-litter-box-report-{f['now']:%Y-%m-%d}.pdf"
 
 
-def pdf(f: dict, owner_notes: str = "", summary: str = "") -> bytes:
+def pdf(f: dict, owner_notes: str = "", summary: str = "", answers=(), photos: Path | None = None) -> bytes:
     from reportlab.graphics.shapes import Circle, Drawing, Line, PolyLine, Rect, String
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import letter
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.cidfonts import UnicodeCIDFont
-    from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    from reportlab.platypus import Image, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
     ink, soft, grid, blue = (colors.HexColor(c) for c in ("#1f2328", "#59636e", "#d8dee4", "#2a6fbb"))
     body = ParagraphStyle("body", fontName="Helvetica", fontSize=9.5, leading=13, textColor=ink)
@@ -249,9 +255,25 @@ def pdf(f: dict, owner_notes: str = "", summary: str = "") -> bytes:
                 text(d, x + w / 2, 5, f"{day:%b %d}")
         return d
 
+    def pictures(found, across=3):
+        rows = []
+        for i in range(0, len(found), across):
+            row = found[i:i + across]
+            pics = []
+            for path, _ in row:
+                pic = Image(str(path))
+                pic._restrictSize(165, 165)
+                pics.append(pic)
+            gap = [""] * (min(across, len(found)) - len(row))
+            rows += [pics + gap, [para(when, small) for _, when in row] + gap]
+        return Table(rows, colWidths=[173] * min(across, len(found)), hAlign="LEFT")
+
     out = [para(f"{f['name']}: litter box report", title),
            para(f"Made {f['now']:%B %d, %Y at %H:%M}. Recorded automatically by a Litter-Robot 4"
                 + (f", {f['first']:%b %d, %Y} onwards." if f["first"] else "."), small)]
+    if given := [[label, plain(value)] for label, value in answers if value.strip()]:
+        out += [para("What the owner says", head), table(given, [110, 410], header=False),
+                para("The owner's impression, not measured.", small)]
     if owner_notes.strip():
         out += [para("Owner's notes", head), para(owner_notes.strip())]
     if summary:
@@ -270,10 +292,26 @@ def pdf(f: dict, owner_notes: str = "", summary: str = "") -> bytes:
     if chart := weight_chart():
         out.append(KeepTogether([Spacer(1, 8), para("Weight by week, lb (the scale doesn't start at 0)", small), Spacer(1, 3), chart]))
     out.append(KeepTogether([para("Visits a day, last 30 days", head), visit_chart(), para("? = nothing recorded for any cat that day, so data is probably missing.", small)]))
+    if v := f["vomit"]:
+        out.append(KeepTogether([
+            para("Vomiting and hairballs", head),
+            table([bold("Times logged", "Last 7 days", "Last 30 days", "30 days before that")] + v["counts"], [190, 110, 110, 110]),
+            para(f"Written down by the owner when seen or found, since {v['since']}, so some may be missing"
+                 + (" and the 30 days aren't complete yet" if v["short"] else "") + ". Today is included."
+                 + (f" {v['unknown']} more in the last 90 days, where it isn't known which cat it was, {'is' if v['unknown'] == 1 else 'are'} "
+                    "listed below but not counted." if v["unknown"] else ""), small)]))
+        if v["list"]:
+            out += [Spacer(1, 6), table([bold("When", "What", "Blood", "Note")] + [list(r) for r in v["list"]], [95, 140, 55, 230])]
+            if v["more"]:
+                out.append(para(f"And {v['more']} older in the last 90 days.", small))
+        found = [(photos / f"{i}.jpg", when) for i, when in v["photo_ids"] if (photos / f"{i}.jpg").exists()][:3] if photos else []
+        if found:
+            out.append(KeepTogether([Spacer(1, 6), pictures(found)]))
     out += [para("Last 14 days", head), table([bold("Day", "Visits", "Time (length)", "Weight")] + [list(d) for d in f["days"]], [95, 48, 317, 60])]
     if f["alerts"]:
         out += [para("Alerts in the last 30 days", head), table([list(a) for a in f["alerts"]], [50, 470], header=False)]
-    limits = ["The robot can't tell urine from stool, or how much there was. It doesn't record food, water, medication or symptoms.",
+    limits = ["The robot can't tell urine from stool, or how much there was. "
+              "Vomiting, appetite, thirst, food and medication come from the owner, not the robot.",
               "A visit's length runs from when the cat is detected until it steps out. It isn't the time spent urinating or defecating.",
               "Weights are taken by the robot as the cat uses it, and visits are matched to a cat mainly by weight, so a single one can be wrong.",
               f"Overnight means {f['night'][0]:02d}:00 to {f['night'][1]:02d}:00. Today isn't included, except in the list of days."]

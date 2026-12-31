@@ -24,6 +24,7 @@ from pylitterbot.utils import to_timestamp
 import analysis
 import chores
 import vet
+import vomit
 
 log = logging.getLogger("whisker-local")
 
@@ -63,6 +64,8 @@ TOKEN_FILE = DATA_DIR / "token.json"
 CFG = analysis.Config(
     weight_pct=float(ENV("WEIGHT_PCT", "5")),
     no_visit_hours=float(ENV("NO_VISIT_HOURS", "24")),
+    frequent_visits=int(ENV("FREQUENT_VISITS", "3")),
+    frequent_hours=float(ENV("FREQUENT_HOURS", "2")),
 )
 
 FAULTS = {
@@ -120,6 +123,7 @@ SCHEMA = [
     """ALTER TABLE chores ADD COLUMN IF NOT EXISTS answered_at DATETIME NULL COMMENT 'UTC'""",
     """ALTER TABLE chores ADD COLUMN IF NOT EXISTS closed TINYINT(1) NOT NULL DEFAULT 0
         COMMENT '1 = the buttons are gone'""",
+    *vomit.SCHEMA,
 ]
 # Run after the ALTERs above (the view uses duration_s). Handy for Grafana / ad-hoc queries.
 SCHEMA.append("""CREATE OR REPLACE VIEW daily_pet_stats AS
@@ -491,6 +495,20 @@ def midnight(day) -> datetime:
     return datetime(day.year, day.month, day.day, tzinfo=TZ)
 
 
+def frequent_alerts(cur, now: datetime) -> list[analysis.Alert]:
+    """Frequent trips today, at most once per cat in CFG.frequent_quiet_hours."""
+    alerts = []
+    for name, recs in pet_habits(cur, days=2).items():
+        a = analysis.check_frequent(name, recs, now, TZ, CFG)
+        if a:
+            cur.execute("SELECT 1 FROM alerts_sent WHERE LEFT(alert_key, %s)=%s AND sent_at > %s LIMIT 1",
+                        (len(f"frequent:{name}:"), f"frequent:{name}:",
+                         naive_utc(now - timedelta(hours=CFG.frequent_quiet_hours))))
+            if not cur.fetchone():
+                alerts.append(a)
+    return alerts
+
+
 def readings(n: int) -> str:
     return f"{n} weight reading{'s' if n > 1 else ''}"
 
@@ -656,7 +674,7 @@ async def run_cycle(account: Account, http):
         visits = pet_visits(cur)
         now_local = datetime.now(TZ)
         alerts = robot_alerts(robots) + drawer_alerts(cur, robots) + stale_alerts(cur, robots)
-        alerts += litter_alerts(cur, robots)
+        alerts += litter_alerts(cur, robots) + frequent_alerts(cur, utcnow())
         done = {}  # marked only after the alerts are out, so a failed send is retried
 
         # robot offline means "no visits" is probably just missing data
@@ -953,7 +971,8 @@ async def main() -> int:
                     chores.start_bot(db, {"drawer": DRAWER_ROTATION, "litter": LITTER_ROTATION,
                                           "helpers": CHORE_HELPERS},
                                      ENV("DISCORD_BOT_TOKEN", ""), DISCORD_WEBHOOK, ENV("DISCORD_CHANNEL_ID", ""),
-                                     vet.Report(pet_names, vet_facts, DATA_DIR / "summary", VET_SUMMARY_FOR))
+                                     vet.Report(pet_names, vet_facts, DATA_DIR / "summary", VET_SUMMARY_FOR,
+                                                tz=TZ, photos=DATA_DIR / "vomit"))
                 if account is None:
                     account = await asyncio.wait_for(connect(), CYCLE_TIMEOUT_S)
                 await asyncio.wait_for(run_cycle(account, http), CYCLE_TIMEOUT_S)

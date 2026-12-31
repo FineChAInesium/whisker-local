@@ -19,6 +19,9 @@ class Config:
     weight_outlier_pct: float = 25.0  # ignore readings this far off (misattributed cat)
     no_visit_hours: float = 24.0   # no visit at all for this long = urgent
     low_day_share: float = 0.6     # a day at or below this share of normal is a low day
+    frequent_visits: int = 3       # this many visits (below 2 = off)...
+    frequent_hours: float = 2.0    # ...within this long = frequent trips, reported the same day
+    frequent_quiet_hours: float = 12.0  # then nothing more about that cat's trips for this long
 
 
 @dataclass
@@ -216,6 +219,31 @@ def check_no_visit(name: str, last_visit: datetime | None, now: datetime,
             f"**{name}** hasn't used the box in **{gap_h:.0f} hours** "
             f"(normally ~{usual_per_day:.1f}x/day). Check on them: straining or not "
             f"peeing is a vet emergency, especially in male cats.")
+    return None
+
+
+def check_frequent(name: str, recs: list[tuple[datetime, int | None]], now: datetime,
+                   tz: ZoneInfo, cfg: Config) -> Alert | None:
+    """Several trips close together, told the same day: check_daily only judges yesterday.
+    recs: (ts_utc, duration_seconds or None) per visit, oldest first. Visits that show up late still count."""
+    recs = [(ts, d) for ts, d in recs if ts <= now]
+    n, span = cfg.frequent_visits, timedelta(hours=cfg.frequent_hours)
+    if n < 2:
+        return None
+    for i in range(len(recs) - 1, n - 2, -1):  # the latest group
+        end = recs[i][0]
+        if now - end >= timedelta(hours=cfg.frequent_quiet_hours):
+            return None
+        if end - recs[i - n + 1][0] > span:
+            continue
+        group = [r for r in recs[:i + 1] if end - r[0] <= span]
+        times = ", ".join(f"{ts.astimezone(tz):%H:%M}" + (f" ({fmt_s(d)})" if d and d > 0 else "") for ts, d in group)
+        minutes = max(1, round((end - group[0][0]).total_seconds() / 60))
+        took = f"{minutes // 60}h{minutes % 60:02d}m" if minutes >= 60 else f"{minutes} min"
+        return Alert(f"frequent:{name}:{group[0][0].isoformat()}", "warn",
+            f"**{name}** has used the box **{len(group)} times in {took}**: {times}. "
+            f"Frequent trips can mean a urinary issue. Check for normal-sized clumps. Straining, or little or no "
+            f"urine, needs a vet right away.")
     return None
 
 

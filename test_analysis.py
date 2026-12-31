@@ -161,4 +161,23 @@ for x in analysis.check_habits("Luna", habits(today=[(1, 300), (3, 280), (4, 260
 
 for x in analysis.check_daily("Milo", make(last_days=[(11, 10.0)] * 7), DAY, TZ, CFG)[0] + [alert]:
     print(x.severity, "|", x.text)
+# frequent trips: 3 visits within 2 hours, told the same day
+T0 = datetime(2026, 12, 16, 14, 0, tzinfo=timezone.utc)
+trips = lambda *mins: [(T0 + timedelta(minutes=m), d) for m, d in mins]  # noqa: E731
+freq = lambda recs, after=5: analysis.check_frequent("Luna", recs, recs[-1][0] + timedelta(minutes=after), TZ, CFG)  # noqa: E731
+f = freq(trips((-600, 60), (0, 70), (50, 20), (80, None)))
+assert f and f.severity == "warn" and "3 times in 1h20m" in f.text and "09:00 (1m10s), 09:50 (20s), 10:20." in f.text, f
+assert freq(trips((0, 60), (120, 60), (240, 60))) is None           # spread out
+assert freq(trips((0, 60), (60, 60), (120, 60)))                    # exactly 2 hours
+assert freq(trips((0, 60), (60, 60), (121, 60))) is None
+assert freq(trips((0, 60), (10, 60))) is None                       # only two
+assert "4 times in 30 min" in freq(trips((0, 60), (10, 60), (20, 60), (30, -1))).text
+assert freq(trips((0, 60), (10, 60), (20, 60), (400, 60)))          # a group earlier today that turned up late
+assert freq(trips((0, 60), (10, 60), (20, 60)), after=12 * 60) is None  # too long ago
+assert analysis.check_frequent("Luna", [], T0, TZ, CFG) is None
+assert analysis.check_frequent("Luna", trips((0, 60), (10, 60), (20, 60)), T0, TZ, CFG) is None  # not from the future
+for off in (0, 1):
+    assert analysis.check_frequent("Luna", trips((0, 60), (10, 60), (20, 60)), T0 + timedelta(hours=1), TZ, analysis.Config(frequent_visits=off)) is None
+print(f.severity, "|", f.text)
+
 print("all tests passed")

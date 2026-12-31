@@ -4,5 +4,6 @@
 !chores.py
 !collector.py
 !vet.py
+!vomit.py
 !backfill.py
 !replay.py

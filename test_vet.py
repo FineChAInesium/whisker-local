@@ -24,6 +24,8 @@ sqlite3.register_converter("DATETIME", lambda b: datetime.fromisoformat(b.decode
 con = sqlite3.connect(":memory:", detect_types=sqlite3.PARSE_DECLTYPES, check_same_thread=False)
 con.executescript("""CREATE TABLE pets (pet_id TEXT, name TEXT);
     CREATE TABLE visits (pet_id TEXT, ts DATETIME, weight_lb REAL, duration_s INT);
+    CREATE TABLE kv (k TEXT, v TEXT);
+    CREATE TABLE vomits (id INTEGER, cat TEXT, kind TEXT, blood TEXT, day DATE, timing TEXT, noted_at DATETIME, note TEXT, removed INT);
     CREATE TABLE alerts_sent (alert_key TEXT, text TEXT, sent_at DATETIME);
     INSERT INTO pets VALUES ('a','Luna'), ('b','Milo'), ('c','New')""")
 c = con.cursor()
@@ -119,7 +121,7 @@ async def run(cat, user=1, channel=5, answer=None, **options):
         asks[0].with_suffix(".txt").write_text(answer)
     task = asyncio.create_task(writer()) if answer else None
     command = client.tree.get_command("vet")
-    await command.callback(inter, cat, **options)
+    await command.callback(inter, cat, "Normal", "Not sure", **options)
     if task:
         await task
     return got

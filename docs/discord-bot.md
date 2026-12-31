@@ -1,6 +1,6 @@
 # Discord bot
 
-Optional. It does two things: it asks who did a chore, and it makes a report for the vet.
+Optional. It asks who did a chore, logs vomiting, and makes a report for the vet.
 
 ## Setup
 
@@ -17,7 +17,7 @@ The bot finds the alert channel by itself. If the channel is private, add the bo
 
 ## Report for the vet
 
-Type `/vet` in the alert channel and pick a cat. You get a PDF with the cat's weight, visits, visit length and recent alerts, compared with what's usual for that cat. Add what you've noticed under `notes`. Only you see the report, unless you set `share` to True.
+Type `/vet` in the alert channel and pick a cat. You get a PDF with the cat's weight, visits, visit length and recent alerts, compared with what's usual for that cat. It asks about appetite and thirst. Medicine, food, when the problem started and other notes are optional. Only you see the report, unless you set `share` to True.
 
 It isn't a diagnosis, and it can't tell urine from stool. If a cat is straining, or passing little or no urine, call a vet right away instead.
 
@@ -25,6 +25,14 @@ It isn't a diagnosis, and it can't tell urine from stool. If a cat is straining,
 
 Set `VET_SUMMARY_FOR` to the Discord user IDs that should get one. Your program must touch `summary/ready` in the data folder at least every 3 minutes. For those users' reports, the bot then writes `summary/ID.json` there, with numbers only, and waits up to 150 seconds for `summary/ID.txt`. The text goes at the top of the report, marked as written by AI. Without an answer, the report stays as it is.
 </details>
+
+## Log vomiting and hairballs
+
+Type `/vomit` in the alert channel and pick the cat, what it was, whether there was blood, and when. Nothing is saved until you press **Save**. A short message then appears in the channel. For an hour after the last change it has buttons to correct or remove the entry.
+
+You can add a note and a photo. The photo is only used in the vet report and never posted in the channel. It's kept in the `vomit` part of the data folder, made smaller and without its location. Discord handles the upload, like any file you send.
+
+The log is in the `vomits` table and goes in the `/vet` report. It only knows what you enter, so some may be missing.
 
 ## "Who did it?" buttons
 
