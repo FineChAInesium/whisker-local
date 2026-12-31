@@ -1,8 +1,24 @@
 # whisker-local
 
-Keep your Litter-Robot 4 history in your own MariaDB database, with health alerts on Discord and trend charts in Grafana.
+Your Litter-Robot 4 history in your own database, with long-term trends and health alerts for each cat.
 
-Every 15 minutes it reads your robot's activity and each cat's weight and visits from Whisker's cloud, using your own Whisker login.
+## What it does
+
+- **Tracks trends:** each cat's weight, visits and visit length over weeks, months and years, in Grafana charts.
+- **Warns you on Discord:** no visits, frequent trips, weight changes, longer or overnight visits, a full drawer, low litter, or a robot that's offline.
+- **Sums it up:** a daily recap, and a weekly report that points out unusual weeks and slow changes.
+- **Helps at the vet:** `/vet` makes a PDF about one cat, and `/vomit` logs vomiting and hairballs for it.
+- **Shares the chores:** takes turns on the drawer and litter, and can ask who did it.
+
+`/vet`, `/vomit` and the "who did it?" buttons need the optional [Discord bot](docs/discord-bot.md).
+
+## Why keep your own copy?
+
+- **You control it.** The history sits in a MariaDB database on your own computer. Query it, back it up, or use it in other tools.
+- **It lasts.** Nothing is deleted after a set time, and what's been collected stays yours if you cancel a plan or Whisker changes its app.
+- **It's free.** In Whisker's own app, longer history and pattern tracking are part of the paid [Whisker+](https://www.litter-robot.com/whisker-plus) plan (checked December 2026). This was built on an account with Whisker+ and [hasn't been tested without it](#good-to-know).
+
+New data still comes from Whisker's cloud: every 15 minutes it reads your robot's activity and each cat's weight and visits, using your own Whisker login.
 
 > **Unofficial.** Not affiliated with or endorsed by Whisker. It uses a private API that can change or be blocked at any time. Check Whisker's terms and decide for yourself whether to use it.
 >
@@ -54,10 +70,6 @@ For charts, also fill in **Grafana database password**, install **Grafana** from
 | 🔧 📡 | Robot fault or offline |
 | 🚨 Collection stopped | No successful check for an hour, e.g. Whisker's API changed |
 | 🐾 📊 | Daily recap, and a weekly report that points out unusual weeks and slow changes (one message when both are due) |
-
-**Who did it?** An optional [Discord bot](docs/discord-bot.md) asks who emptied the drawer or topped up the litter, and keeps the history.
-
-**Going to the vet?** Type `/vet` to the same bot for a PDF about one cat: weight, visits, and what has changed. `/vomit` logs vomiting and hairballs for it.
 
 Pattern alerts need 10 days of history for a cat. Each alert is sent once. Thresholds and all other settings are in [`.env.example`](.env.example); after changing `.env`, run `./setup.sh` again.
 
